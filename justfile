@@ -20,6 +20,11 @@ help:
   @echo "{{ helpText }}"
   @just -f {{ gitRoot }}/justfile --list
 
+# mirror the agent assets (.claude/skills, AGENTS.md, .cursor/rules) into the
+# fenic package so `pip install fenic` ships them; run before building a wheel.
+bundle-agent-assets:
+  uv run python tools/bundle_agent_assets.py
+
 helpSyncText := '
 examples:
   # skip running sync when running tests
@@ -69,22 +74,24 @@ setup: sync sync-rust
 
 sync := "true"
 syncMinMaxFlag := if sync == "min" {
-  "--resolution=lowest-direct"
+  "--resolution=lowest-direct --upgrade"
 } else if sync == "max" {
   "--upgrade"
 } else { "" }
 
 # sync project dependencies - set sync=false to skip in other target deps
 sync:
-  [ "{{ sync }}" != "false" ] && \
-  uv sync --extra=google --extra=anthropic --extra=cohere --extra=mcp {{ syncMinMaxFlag }} || true
+  if [ "{{ sync }}" != "false" ]; then \
+    uv sync --extra=google --extra=anthropic --extra=cohere --extra=mcp --extra=typesafe {{ syncMinMaxFlag }}; \
+  fi
 
 alias sync-local := sync
 
 # sync project dependencies related to fenic cloud
 sync-cloud:
-  [ "{{ sync }}" != "false" ] && \
-  uv sync --extra=cloud --extra=google --extra=anthropic --extra=cohere --extra=mcp {{ syncMinMaxFlag }} || true
+  if [ "{{ sync }}" != "false" ]; then \
+    uv sync --extra=cloud --extra=google --extra=anthropic --extra=cohere --extra=mcp {{ syncMinMaxFlag }}; \
+  fi
 
 # sync rust changes (via maturin)
 sync-rust:
@@ -95,14 +102,17 @@ test: test-local
   true
 
 # run local tests
-test-local modelProvider="openai" modelName="gpt-4.1-nano" embeddingModelProvider="openai" embeddingModelName="text-embedding-3-small" : sync
-  POLARS_VERBOSE=1 uv run pytest -m "not cloud" --language-model-provider {{ modelProvider }} --language-model-name {{ modelName }} \
+# markerExpr lets CI narrow the selection further (e.g. to skip tests that need a live
+# provider key on a fork PR, where GitHub withholds repository secrets) without touching
+# this recipe's default, full-coverage behavior.
+test-local modelProvider="openai" modelName="gpt-6-luna" embeddingModelProvider="openai" embeddingModelName="text-embedding-3-small" markerExpr="not cloud" : sync
+  POLARS_VERBOSE=1 uv run pytest -m "{{ markerExpr }}" --language-model-provider {{ modelProvider }} --language-model-name {{ modelName }} \
   --embedding-model-provider {{ embeddingModelProvider }} --embedding-model-name {{ embeddingModelName }} tests
 
 alias test-not-cloud := test-local
 
 # run fenic cloud related tests
-test-cloud modelProvider="openai" modelName="gpt-4.1-nano" embeddingModelProvider="openai" embeddingModelName="text-embedding-3-small": sync-cloud
+test-cloud modelProvider="openai" modelName="gpt-6-luna" embeddingModelProvider="openai" embeddingModelName="text-embedding-3-small": sync-cloud
   uv run pytest -m cloud --language-model-provider {{ modelProvider }} --language-model-name {{ modelName }} \
   --embedding-model-provider {{ embeddingModelProvider }} --embedding-model-name {{ embeddingModelName }} tests
 
@@ -116,3 +126,9 @@ generate-protos:
 generate-protos-py:
   buf generate --template buf.gen.py.yaml
   uv run python scripts/fix_proto_imports.py
+
+# Regenerate the fenic-mechanics skill API reference from the *installed* fenic.
+# Run after changing the public API (build first if you touched Rust); CI's
+# "reference up to date" check enforces that the committed reference matches.
+generate-reference:
+  uv run --project . python .claude/skills/fenic-mechanics/scripts/generate_reference.py

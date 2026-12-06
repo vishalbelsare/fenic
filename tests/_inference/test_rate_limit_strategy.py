@@ -4,8 +4,10 @@ import pytest
 
 from fenic._inference.rate_limit_strategy import (
     AdaptiveBackoffRateLimitStrategy,
+    InputTokenRateLimitStrategy,
     TokenEstimate,
 )
+from fenic.core.error import ExecutionError
 
 
 class FakeClock:
@@ -50,7 +52,7 @@ def test_cooldown_gate_blocks_until_reset(fake_clock):
     assert consume_one_request(strategy, fake_clock)
 
 
-def test_rpm_hint_clamps_and_disables_growth(fake_clock):
+def test_case_rpm_hint_clamps_and_disables_growth(fake_clock):
     strategy = AdaptiveBackoffRateLimitStrategy(rpm=200, min_rpm=50, additive_increment=20, increase_after_successes=2)
     strategy.register_rate_limit_hint(rpm_hint=120, retry_at_epoch_seconds=None)
     for _ in range(10):
@@ -74,3 +76,17 @@ def test_additive_increase_without_hint(fake_clock):
         fake_clock.advance(10.0)
     assert strategy.rpm <= 120
 
+
+def test_input_token_strategy_ignores_output_for_capacity(fake_clock):
+    strategy = InputTokenRateLimitStrategy(rpm=10, tpm=100)
+
+    assert strategy.check_and_consume_rate_limit(
+        TokenEstimate(input_tokens=100, output_tokens=10_000)
+    )
+    assert not strategy.check_and_consume_rate_limit(
+        TokenEstimate(input_tokens=1, output_tokens=10)
+    )
+    with pytest.raises(ExecutionError, match="Input TPM"):
+        strategy.check_and_consume_rate_limit(
+            TokenEstimate(input_tokens=101, output_tokens=10)
+        )

@@ -39,6 +39,26 @@ LANGUAGE_MODEL_NAME_ARG = "--language-model-name"
 EMBEDDING_MODEL_PROVIDER_ARG = "--embedding-model-provider"
 EMBEDDING_MODEL_NAME_ARG = "--embedding-model-name"
 
+# Provider SDK clients raise as soon as they're constructed if their key env
+# var is unset, before any network call happens. Session creation builds a
+# client for every configured model, so any test that just needs *a* session
+# (most of the suite) would fail at fixture setup on a keyless run, not on
+# its own merits. A placeholder satisfies construction; a test that needs a
+# genuine provider response still fails on the real request and should carry
+# the `requires_provider_key` marker instead of relying on this fallback.
+_PLACEHOLDER_PROVIDER_API_KEYS = {
+    "OPENAI_API_KEY": "sk-fenic-placeholder-key-for-keyless-ci",
+    "GEMINI_API_KEY": "fenic-placeholder-key-for-keyless-ci",
+    "OPENROUTER_API_KEY": "fenic-placeholder-key-for-keyless-ci",
+}
+
+
+def pytest_configure(config):
+    for env_var, placeholder in _PLACEHOLDER_PROVIDER_API_KEYS.items():
+        if not os.environ.get(env_var):
+            os.environ[env_var] = placeholder
+
+
 class TestPath(Protocol):
     """Protocol for test paths that can be either local or S3."""
 
@@ -131,7 +151,7 @@ def pytest_addoption(parser):
     parser.addoption(
         LANGUAGE_MODEL_NAME_ARG,
         action="store",
-        default="gpt-4.1-nano",
+        default="gpt-6-luna",
         help="Model Name to run tests against",
     )
     parser.addoption(
@@ -193,19 +213,27 @@ def multi_model_local_session_config(tmp_path, app_name, request) -> SessionConf
     language_model_provider = ModelProvider(request.config.getoption(LANGUAGE_MODEL_PROVIDER_ARG))
     embedding_model_provider = ModelProvider(request.config.getoption(EMBEDDING_MODEL_PROVIDER_ARG))
     embedding_model = configure_embedding_model(embedding_model_provider, request.config.getoption(EMBEDDING_MODEL_NAME_ARG))
-    nano = OpenAILanguageModel(model_name="gpt-4.1-nano", rpm=250, tpm=50_000)
+    luna = OpenAILanguageModel(
+        model_name="gpt-6-luna",
+        rpm=250,
+        tpm=50_000,
+        profiles={
+            "disabled_reasoning": OpenAILanguageModel.Profile(reasoning_effort="none")
+        },
+        default_profile="disabled_reasoning",
+    )
 
     # these limits are purposely low so we don't consume our entire project limit while running multiple tests in multiple branches
     if language_model_provider == ModelProvider.OPENAI:
         language_models = {
-            "model_1": nano,
+            "model_1": luna,
             "model_2": OpenAILanguageModel(
                 model_name="gpt-4.1-mini", rpm=250, tpm=50_000
             ),
         }
     elif language_model_provider == ModelProvider.ANTHROPIC:
         language_models = {
-            "model_1": nano,
+            "model_1": luna,
             "model_2": AnthropicLanguageModel(
                 model_name=request.config.getoption(LANGUAGE_MODEL_NAME_ARG),
                 rpm=500,
@@ -215,7 +243,7 @@ def multi_model_local_session_config(tmp_path, app_name, request) -> SessionConf
         }
     elif language_model_provider == ModelProvider.GOOGLE_DEVELOPER:
         language_models = {
-            "model_1": nano,
+            "model_1": luna,
             "model_2": GoogleDeveloperLanguageModel(
                 model_name=request.config.getoption(LANGUAGE_MODEL_NAME_ARG),
                 rpm=1000,
@@ -224,7 +252,7 @@ def multi_model_local_session_config(tmp_path, app_name, request) -> SessionConf
         }
     elif language_model_provider == ModelProvider.GOOGLE_VERTEX:
         language_models = {
-            "model_1": nano,
+            "model_1": luna,
             "model_2": GoogleVertexLanguageModel(
                 model_name=request.config.getoption(LANGUAGE_MODEL_NAME_ARG),
                 rpm=1000,
@@ -233,7 +261,7 @@ def multi_model_local_session_config(tmp_path, app_name, request) -> SessionConf
         }
     elif language_model_provider == ModelProvider.OPENROUTER:
         language_models = {
-            "model_1": nano,
+            "model_1": luna,
             "model_2": OpenRouterLanguageModel(
                 model_name=request.config.getoption(LANGUAGE_MODEL_NAME_ARG),
             ),
@@ -258,7 +286,7 @@ def multi_model_local_session(multi_model_local_session_config):
     configure_logging()
     session = Session.get_or_create(multi_model_local_session_config)
     yield session
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
 
 @pytest.fixture
@@ -295,32 +323,31 @@ def configure_language_model(model_provider: ModelProvider, model_name: str) -> 
     model_parameters = model_catalog.get_completion_model_parameters(
         model_provider, model_name
     )
+
     # these limits are purposely low so we don't consume our entire project limit while running multiple tests in multiple branches
     if model_provider == ModelProvider.OPENAI:
-        if model_parameters.supports_minimal_reasoning and model_parameters.supports_verbosity:
+        if model_parameters.supports_reasoning:
+            profiles = {
+                "low": OpenAILanguageModel.Profile(reasoning_effort="low", verbosity="low" if model_parameters.supports_verbosity else None),
+                "medium": OpenAILanguageModel.Profile(reasoning_effort="medium", verbosity="low" if model_parameters.supports_verbosity else None),
+                "high": OpenAILanguageModel.Profile(reasoning_effort="high", verbosity="low" if model_parameters.supports_verbosity else None),
+            }
+            default_profile = "low"
+            if model_parameters.supports_minimal_reasoning:
+                # gpt-5 and up (supports minimal and verbosity, but gpt-5 does NOT support disabled reasoning)
+                profiles["minimal"] = OpenAILanguageModel.Profile(reasoning_effort="minimal", verbosity="low" if model_parameters.supports_verbosity else None)
+                default_profile = "minimal"
+            if model_parameters.supports_disabled_reasoning:
+                # gpt-5.1 and up supports disabled reasoning
+                profiles["disabled_reasoning"] = OpenAILanguageModel.Profile(reasoning_effort="none", verbosity="low" if model_parameters.supports_verbosity else None)
+                default_profile = "disabled_reasoning"
+
             language_model = OpenAILanguageModel(
                 model_name=model_name,
                 rpm=500,
                 tpm=100_000,
-                profiles={
-                    "minimal": OpenAILanguageModel.Profile(reasoning_effort="minimal", verbosity="low"),
-                    "low": OpenAILanguageModel.Profile(reasoning_effort="low", verbosity="low"),
-                    "medium": OpenAILanguageModel.Profile(reasoning_effort="medium", verbosity="low"),
-                    "high": OpenAILanguageModel.Profile(reasoning_effort="high", verbosity="low"),
-                },
-                default_profile="minimal",
-            )
-        elif model_parameters.supports_reasoning:
-            language_model = OpenAILanguageModel(
-                model_name=model_name,
-                rpm=500,
-                tpm=100_000,
-                profiles={
-                    "low": OpenAILanguageModel.Profile(reasoning_effort="low"),
-                    "medium": OpenAILanguageModel.Profile(reasoning_effort="medium"),
-                    "high": OpenAILanguageModel.Profile(reasoning_effort="high"),
-                },
-                default_profile="low",
+                profiles=profiles,
+                default_profile=default_profile,
             )
         else:
             language_model = OpenAILanguageModel(
@@ -329,7 +356,20 @@ def configure_language_model(model_provider: ModelProvider, model_name: str) -> 
                 tpm=100_000,
             )
     elif model_provider == ModelProvider.ANTHROPIC:
-        if model_parameters.supports_reasoning:
+        if model_parameters.uses_adaptive_thinking:
+            language_model = AnthropicLanguageModel(
+                model_name=model_name,
+                rpm=500,
+                input_tpm=100_000,
+                output_tpm=75_000,
+                profiles={
+                    "low": AnthropicLanguageModel.Profile(effort="low"),
+                    "medium": AnthropicLanguageModel.Profile(effort="medium"),
+                    "high": AnthropicLanguageModel.Profile(effort="high"),
+                },
+                default_profile="low",
+            )
+        elif model_parameters.supports_reasoning:
             language_model = AnthropicLanguageModel(
                 model_name=model_name,
                 rpm=500,
@@ -351,7 +391,20 @@ def configure_language_model(model_provider: ModelProvider, model_name: str) -> 
                 output_tpm=75_000,
             )
     elif model_provider == ModelProvider.GOOGLE_DEVELOPER:
-        if model_parameters.supports_reasoning:
+        if model_parameters.supported_thinking_levels:
+            # For gemini-3+ models, use thinking_level instead of thinking_token_budget
+            # Default media_resolution to "low" for gemini-3+ models
+            language_model = GoogleDeveloperLanguageModel(
+                model_name=model_name,
+                rpm=1000,
+                tpm=500_000,
+                profiles={
+                    "low": GoogleDeveloperLanguageModel.Profile(thinking_level="low", media_resolution="low"),
+                    "high": GoogleDeveloperLanguageModel.Profile(thinking_level="high", media_resolution="low"),
+                },
+                default_profile="low",
+            )
+        elif model_parameters.supports_reasoning:
             profiles = {
                 "auto": GoogleDeveloperLanguageModel.Profile(thinking_token_budget=-1),
                 "low": GoogleDeveloperLanguageModel.Profile(thinking_token_budget=1024),
@@ -374,19 +427,34 @@ def configure_language_model(model_provider: ModelProvider, model_name: str) -> 
                 tpm=500_000,
             )
     elif model_provider == ModelProvider.GOOGLE_VERTEX:
-        if model_parameters.supports_reasoning:
+        if model_parameters.supported_thinking_levels:
+            # For gemini-3+ models, use thinking_level instead of thinking_token_budget
+            # Default media_resolution to "low" for gemini-3+ models
             language_model = GoogleVertexLanguageModel(
                 model_name=model_name,
                 rpm=1000,
                 tpm=500_000,
                 profiles={
-                    "thinking_disabled": GoogleVertexLanguageModel.Profile(),
-                    "auto": GoogleVertexLanguageModel.Profile(thinking_token_budget=-1),
-                    "low": GoogleVertexLanguageModel.Profile(thinking_token_budget=1024),
-                    "medium": GoogleVertexLanguageModel.Profile(thinking_token_budget=4096),
-                    "high": GoogleVertexLanguageModel.Profile(thinking_token_budget=8192),
+                    "low": GoogleVertexLanguageModel.Profile(thinking_level="low", media_resolution="low"),
+                    "high": GoogleVertexLanguageModel.Profile(thinking_level="high", media_resolution="low"),
                 },
-                default_profile="auto",
+                default_profile="low",
+            )
+        elif model_parameters.supports_reasoning:
+            profiles = {
+                "auto": GoogleVertexLanguageModel.Profile(thinking_token_budget=-1),
+                "low": GoogleVertexLanguageModel.Profile(thinking_token_budget=1024),
+                "medium": GoogleVertexLanguageModel.Profile(thinking_token_budget=4096),
+                "high": GoogleVertexLanguageModel.Profile(thinking_token_budget=8192),
+            }
+            if model_parameters.supports_disabled_reasoning:
+                profiles["thinking_disabled"] = GoogleVertexLanguageModel.Profile()
+            language_model = GoogleVertexLanguageModel(
+                model_name=model_name,
+                rpm=1000,
+                tpm=500_000,
+                profiles=profiles,
+                default_profile="thinking_disabled" if "thinking_disabled" in profiles else "auto",
             )
         else:
             language_model = GoogleVertexLanguageModel(
@@ -438,7 +506,7 @@ def local_session(local_session_config):
     configure_logging()
     session = Session.get_or_create(local_session_config)
     yield session
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
 @pytest.fixture
 def temp_dir(request):

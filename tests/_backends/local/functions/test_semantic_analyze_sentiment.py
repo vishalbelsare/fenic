@@ -10,6 +10,8 @@ from fenic.api.session import (
 from fenic.core.error import ValidationError
 from fenic.core.types import ColumnField, StringType
 
+pytestmark = pytest.mark.requires_provider_key
+
 
 def test_semantic_analyze_sentiment(local_session):
     comments_data = {
@@ -80,7 +82,7 @@ def test_semantic_analyze_sentiment_without_models(tmp_path):
     session = Session.get_or_create(session_config)
     with pytest.raises(ValidationError, match="No language models configured."):
         session.create_dataframe({"text": ["hello"]}).select(semantic.analyze_sentiment(col("text")).alias("sentiment"))
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
     session_config = SessionConfig(
         app_name="semantic_analyze_sentiment_with_models",
@@ -92,4 +94,4 @@ def test_semantic_analyze_sentiment_without_models(tmp_path):
     session = Session.get_or_create(session_config)
     with pytest.raises(ValidationError, match="No language models configured."):
         session.create_dataframe({"text": ["hello"]}).select(semantic.analyze_sentiment(col("text")).alias("sentiment"))
-    session.stop()
+    session.stop(skip_usage_summary=True)

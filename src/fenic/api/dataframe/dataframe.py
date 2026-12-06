@@ -261,7 +261,9 @@ class DataFrame:
             data_type: The type of data to return
 
         Returns:
-            QueryResult: A QueryResult with materialized data and query metrics
+            QueryResult: A QueryResult with materialized data and query metrics.
+                For ``data_type="polars"``, a no-op local plan may return a frame
+                that aliases its in-memory Polars input rather than copying it.
         """
         result: Tuple[pl.DataFrame, QueryMetrics] = self._session_state.execution.collect(self._logical_plan)
         df, metrics = result
@@ -288,7 +290,9 @@ class DataFrame:
         materialized into a Polars DataFrame.
 
         Returns:
-            pl.DataFrame: A Polars DataFrame with materialized results
+            pl.DataFrame: A Polars DataFrame with materialized results. A no-op
+                local plan may return a frame that aliases its in-memory Polars
+                input rather than copying it.
         """
         return self.collect("polars").data
 
@@ -390,8 +394,9 @@ class DataFrame:
         """Mark this DataFrame to be persisted after first computation.
 
         The persisted DataFrame will be cached after its first computation,
-        avoiding recomputation in subsequent operations. This is useful for DataFrames
-        that are reused multiple times in your workflow.
+        avoiding recomputation in subsequent operations. This is useful for:
+            - DataFrames that are created once and reused multiple times in your workflow
+            - DataFrames that are computationally expensive (large joins, aggregations, etc.)
 
         Returns:
             DataFrame: Same DataFrame, but marked for persistence

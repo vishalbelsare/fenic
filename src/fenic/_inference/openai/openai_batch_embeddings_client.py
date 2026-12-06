@@ -34,6 +34,8 @@ class OpenAIBatchEmbeddingsClient(ModelClient[FenicEmbeddingsRequest, list[float
         model: str,
         queue_size: int = 500,
         max_backoffs: int = 10,
+        base_url: str | None = None,
+        model_provider: ModelProvider = ModelProvider.OPENAI,
     ):
         """Initialize the OpenAI batch embeddings client.
 
@@ -42,11 +44,14 @@ class OpenAIBatchEmbeddingsClient(ModelClient[FenicEmbeddingsRequest, list[float
             queue_size: Size of the request queue
             model: The model to use
             max_backoffs: Maximum number of backoff attempts
+            base_url: Custom base URL for the OpenAI API
+            model_provider: Catalog identity, independent of the OpenAI transport
         """
+        model_provider_class = OpenAIModelProvider(base_url=base_url)
         super().__init__(
             model=model,
-            model_provider=ModelProvider.OPENAI,
-            model_provider_class=OpenAIModelProvider(),
+            model_provider=model_provider,
+            model_provider_class=model_provider_class,
             rate_limit_strategy=rate_limit_strategy,
             queue_size=queue_size,
             max_backoffs=max_backoffs,
@@ -71,17 +76,6 @@ class OpenAIBatchEmbeddingsClient(ModelClient[FenicEmbeddingsRequest, list[float
             The response from the API or an exception
         """
         return await self._core.make_single_request(request)
-
-    def get_request_key(self, request: FenicEmbeddingsRequest) -> str:
-        """Generate a unique key for request deduplication.
-
-        Args:
-            request: The request to generate a key for
-
-        Returns:
-            A unique key for the request
-        """
-        return self._core.get_request_key(request)
 
     def estimate_tokens_for_request(self, request: FenicEmbeddingsRequest) -> TokenEstimate:
         """Estimate the number of tokens for a request. Overriding the behavior in the base class

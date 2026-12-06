@@ -46,14 +46,28 @@ Once connected, you can ask questions like:
 
 The AI assistant will have direct access to fenic's complete API documentation and architectural details to provide accurate, helpful responses specific to fenic rather than generic Python advice.
 
-For self-hosting, see the [docs-server example](https://github.com/typedef-ai/fenic/tree/main/examples/mcp/docs-server/).
+For self-hosting, see the [docs-server example](https://github.com/typedef-ai/fenic/tree/main/examples/mcp_server/docs-server/).
 
 ## Install
 
-fenic supports Python `[3.10, 3.11, 3.12]`
+fenic supports Python `[3.10, 3.11, 3.12, 3.13, 3.14]`
 
 ```bash
 pip install fenic
+```
+
+Install optional feature extras when you need operators with heavier dependencies:
+
+```bash
+pip install "fenic[pdf]"       # semantic.parse_pdf and PDF metadata loading
+pip install "fenic[cluster]"   # DataFrame.semantic.with_cluster_labels
+pip install "fenic[sim-join]"  # semantic.sim_join
+```
+
+Extras can be combined with model provider extras:
+
+```bash
+pip install "fenic[google,pdf,cluster,sim-join]"
 ```
 
 ### LLM Provider Setup

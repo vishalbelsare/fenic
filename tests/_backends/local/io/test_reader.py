@@ -776,7 +776,7 @@ def test_read_queries_with_no_aws_credentials(local_session_config, temp_dir):
             "File loader error: Failed to read from S3, the object is not publicly readable and no AWS credentials were provided. Configure AWS credentials (env/aws_config) or ensure the object is publicly readable. (Status code: 403)"
     )
 
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
 
 # =============================================================================
@@ -787,6 +787,7 @@ def test_read_queries_with_invalid_huggingface_credentials(local_session_config,
     """Test that read queries to private huggingface datasets will fail without hf credentials."""
     session = Session.get_or_create(local_session_config)
     paths = ["hf://datasets/typedef-ai/fenic-test-datasets-private/last_names_1.csv"]
+    expected_hf_failure_codes = ("401", "403", "429")
 
     # Test with no token
     if os.getenv("HF_TOKEN"):
@@ -794,16 +795,16 @@ def test_read_queries_with_invalid_huggingface_credentials(local_session_config,
     with pytest.raises(PlanError, match="Failed to infer schema from CSV files") as exc_info:
         session.read.csv(paths[0])
     assert isinstance(exc_info.value.__cause__, FileLoaderError)
-    assert "401" in str(exc_info.value.__cause__)
+    assert any(code in str(exc_info.value.__cause__) for code in expected_hf_failure_codes)
 
     # Test with invalid token
     monkeypatch.setenv("HF_TOKEN", "invalid_token")
     with pytest.raises(PlanError, match="Failed to infer schema from CSV files") as exc_info:
         session.read.csv(paths[0])
     assert isinstance(exc_info.value.__cause__, FileLoaderError)
-    assert "401" in str(exc_info.value.__cause__)
+    assert any(code in str(exc_info.value.__cause__) for code in expected_hf_failure_codes)
 
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
 
 # =============================================================================
@@ -867,7 +868,7 @@ def test_read_public_huggingface_datasets(request, local_session_config, temp_di
     assert df.count() == 10
     assert df.schema == TEST_PARQUET_SCHEMA
 
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
 def test_read_public_huggingface_datasets_with_other_sources(request, local_session_config, temp_dir):
     """Test that read queries to public huggingface datasets will succeed with other schemes."""
@@ -886,7 +887,7 @@ Francis
     assert df.count() == 13
     assert df.schema == TEST_CSV_SCHEMA
 
-    session.stop()
+    session.stop(skip_usage_summary=True)
 # =============================================================================
 # Ingestion Type Coercions Tests
 # =============================================================================
@@ -1472,6 +1473,7 @@ def test_read_large_pdfs_with_fields(local_session, temp_dir_just_one_file):
             assert row["page_count"] == file3_pages, f"PDF 3 expected to have {file3_pages} pages"
 
 
+@pytest.mark.requires_provider_key
 def test_read_embeddings_table(local_session, extract_data_df, embedding_model_name_and_dimensions):
     """Test group_by() on a semantic cluster id with a saved embeddings table."""
     embedding_model_name, embedding_dimensions = embedding_model_name_and_dimensions

@@ -29,21 +29,33 @@ basic_text_content = [
 # keeping the more expensive models off by default
 # test_processing_engine is an OpenRouter tool choice for processing PDFs
 vlms_to_test = [
-    (OpenRouterLanguageModel, "openai/gpt-4.1-nano", "mistral-ocr"),
-    (OpenRouterLanguageModel, "openai/gpt-4.1-nano", "pdf-text"),
-    (OpenRouterLanguageModel, "google/gemini-2.0-flash-lite-001", "native"),
+    pytest.param(OpenRouterLanguageModel, "openai/gpt-4.1-nano", "mistral-ocr",
+                 marks=pytest.mark.xfail(reason="OpenRouter mistral-ocr engine intermittently returns 500 errors")),
+    pytest.param(OpenRouterLanguageModel, "openai/gpt-4.1-nano", "cloudflare-ai",
+                 marks=pytest.mark.xfail(reason="OpenRouter cloudflare-ai engine returns 400 for all PDFs")),
+    (OpenRouterLanguageModel, "google/gemini-2.5-flash-lite", "native"),
     #(OpenAILanguageModel, "gpt-5-nano", None),
     (OpenAILanguageModel, "gpt-4o-mini", None),
     #(OpenAILanguageModel, "o3", None),
     (OpenAILanguageModel, "o4-mini", None),
     #(GoogleDeveloperLanguageModel, "gemini-2.5-pro", None),
-    (GoogleDeveloperLanguageModel, "gemini-2.0-flash-lite", None),
     (GoogleDeveloperLanguageModel, "gemini-2.5-flash-lite", None),
+    (GoogleDeveloperLanguageModel, "gemini-3-flash-preview", None),
 ]
 
 @pytest.mark.parametrize("pdf_chunk_size", [1, 0])
 @pytest.mark.parametrize("test_model_class, test_model_name, test_processing_engine", vlms_to_test)
-def test_semantic_parse_pdf_basic_markdown(request, temp_dir_just_one_file, test_model_class, test_model_name, test_processing_engine, pdf_chunk_size, monkeypatch):
+@pytest.mark.requires_provider_key
+def test_semantic_parse_pdf_basic_markdown(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    temp_dir_just_one_file: str,
+    test_model_class: BaseModel,
+    test_model_name: str,
+    test_processing_engine: Optional[str],
+    pdf_chunk_size: int,
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Test basic PDF parsing functionality.
 
     By default, just parse the PDFS and make sure non-empty markdown is returned.
@@ -60,7 +72,12 @@ def test_semantic_parse_pdf_basic_markdown(request, temp_dir_just_one_file, test
         # Mock PDF_MAX_PAGES_CHUNK
         monkeypatch.setattr("fenic._backends.local.semantic_operators.parse_pdf.PDF_MAX_PAGES_CHUNK", pdf_chunk_size)
 
-    local_session = _setup_session_with_vlm(test_model_class=test_model_class, model_name=test_model_name, processing_engine=test_processing_engine)
+    local_session = _setup_session_with_vlm(
+        tmp_path=tmp_path,
+        test_model_class=test_model_class,
+        model_name=test_model_name,
+        processing_engine=test_processing_engine,
+    )
     pdf_paths = _make_test_pdf_paths(basic_text_content,
                                     temp_dir_just_one_file,
                                     pdf_count=pdf_count,
@@ -87,12 +104,22 @@ def test_semantic_parse_pdf_basic_markdown(request, temp_dir_just_one_file, test
                         assert line in markdown_result.data["markdown_content"][i]
                 assert "Image" not in markdown_result.data["markdown_content"][i]
     finally:
-        local_session.stop()
+        local_session.stop(skip_usage_summary=True)
 
 
 @pytest.mark.parametrize("pdf_chunk_size", [1, 0])
 @pytest.mark.parametrize("test_model_class, test_model_name, test_processing_engine", vlms_to_test)
-def test_semantic_parse_pdf_markdown_with_simple_page_break_and_images(request, temp_dir_just_one_file, test_model_class, test_model_name, test_processing_engine, pdf_chunk_size, monkeypatch):
+@pytest.mark.requires_provider_key
+def test_semantic_parse_pdf_markdown_with_simple_page_break_and_images(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    temp_dir_just_one_file: str,
+    test_model_class: BaseModel,
+    test_model_name: str,
+    test_processing_engine: Optional[str],
+    pdf_chunk_size: int,
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Test basic PDF parsing functionality with page separators and image descriptions.
 
     By default, just parse the PDFS and make sure non-empty markdown is returned.
@@ -109,7 +136,12 @@ def test_semantic_parse_pdf_markdown_with_simple_page_break_and_images(request, 
         # Mock PDF_MAX_PAGES_CHUNK
         monkeypatch.setattr("fenic._backends.local.semantic_operators.parse_pdf.PDF_MAX_PAGES_CHUNK", pdf_chunk_size)
 
-    local_session = _setup_session_with_vlm(test_model_class=test_model_class, model_name=test_model_name, processing_engine=test_processing_engine)
+    local_session = _setup_session_with_vlm(
+        tmp_path=tmp_path,
+        test_model_class=test_model_class,
+        model_name=test_model_name,
+        processing_engine=test_processing_engine,
+    )
     pdf_paths = _make_test_pdf_paths(basic_text_content,
                                     temp_dir_just_one_file,
                                     pdf_count=pdf_count,
@@ -142,18 +174,19 @@ def test_semantic_parse_pdf_markdown_with_simple_page_break_and_images(request, 
                 #else:
                 #    assert "Image" in markdown_result.data["markdown_content"][i]
     finally:
-        local_session.stop()
+        local_session.stop(skip_usage_summary=True)
 
 
-def test_semantic_parse_pdf_without_models():
+def test_semantic_parse_pdf_without_models(tmp_path: Path):
     """Test that an error is raised if no language models are configured."""
     session_config = SessionConfig(
         app_name="semantic_parse_pdf_without_models",
+        db_path=tmp_path
     )
     session = Session.get_or_create(session_config)
     with pytest.raises(ValidationError, match="No language models configured."):
         session.create_dataframe({"pdf_path": ["test.pdf"]}).select(semantic.parse_pdf(col("pdf_path")).alias("markdown_content"))
-    session.stop()
+    session.stop(skip_usage_summary=True)
 
 def _make_test_pdf_paths(text_content: list[str],
                         temp_dir: str,
@@ -178,7 +211,12 @@ def _make_test_pdf_paths(text_content: list[str],
     return pdf_paths
 
 # Test Utility Functions
-def _setup_session_with_vlm(test_model_class: BaseModel, model_name: str, processing_engine: Optional[str] = None):
+def _setup_session_with_vlm(
+    tmp_path: Path,
+    test_model_class: BaseModel,
+    model_name: str,
+    processing_engine: Optional[str] = None,
+):
     # Lookup the model provider and parameters
 
     if test_model_class == OpenRouterLanguageModel:
@@ -194,7 +232,9 @@ def _setup_session_with_vlm(test_model_class: BaseModel, model_name: str, proces
     # Set up the profile with the lowest reasoning effort allowed by the model
     profile = None
     if test_model_class == GoogleDeveloperLanguageModel:
-        if model_parameters.supports_disabled_reasoning:
+        if model_parameters.supported_thinking_levels:
+            profile = test_model_class.Profile(thinking_level="low")
+        elif model_parameters.supports_disabled_reasoning:
             profile = test_model_class.Profile(thinking_token_budget=0)
         else:
             # gemini-2.5-pro doesn't support disabled reasoning and needs a minimum of 128 tokens
@@ -209,6 +249,7 @@ def _setup_session_with_vlm(test_model_class: BaseModel, model_name: str, proces
 
     config = SessionConfig(
         app_name="test_app_parse_pdf",
+        db_path=tmp_path,
         semantic=SemanticConfig(
             language_models={"vlm": test_model_class(
                 model_name=model_name,

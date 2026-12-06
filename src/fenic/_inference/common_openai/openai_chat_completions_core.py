@@ -12,12 +12,17 @@ from openai import (
     RateLimitError,
 )
 from openai.types import CompletionUsage
+from pydantic import ValidationError as PydanticValidationError
 
 from fenic._inference.common_openai.openai_profile_manager import (
     OpenAICompletionProfileConfiguration,
 )
 from fenic._inference.common_openai.openai_utils import convert_messages
-from fenic._inference.common_openai.utils import handle_openai_compatible_response
+from fenic._inference.common_openai.utils import (
+    handle_openai_compatible_response,
+    is_insufficient_quota_error,
+    is_scheduler_retryable_openai_error,
+)
 from fenic._inference.model_client import (
     FatalException,
     TransientException,
@@ -33,6 +38,10 @@ from fenic.core._inference.model_catalog import (
     ModelProvider,
     model_catalog,
 )
+from fenic.core._inference.output_token_limits import (
+    validate_effective_output_token_limit,
+)
+from fenic.core.error import ExecutionError, ValidationError
 from fenic.core.metrics import LMMetrics
 
 logger = logging.getLogger(__name__)
@@ -97,24 +106,55 @@ class OpenAIChatCompletionsCore:
             if max_completion_tokens is not None:
                 common_params["max_completion_tokens"] = max_completion_tokens
 
-            if request.temperature:
-                common_params.update({"temperature": request.temperature})
+            reasoning_effort = (
+                profile_configuration.reasoning_effort
+                if profile_configuration
+                else None
+            )
+            # Temperature is only allowed when reasoning_effort is 'none' for models that support it
+            if request.temperature is not None:
+                if self._model_parameters.supports_reasoning and reasoning_effort != "none":
+                    if request.temperature:
+                        logger.warning(
+                            f"Model {self._model} does not support custom temperature when reasoning is enabled.  Ignoring temperature parameter."
+                        )
+                else:
+                    common_params.update({"temperature": request.temperature})
 
             # Determine if we need logprobs
             if request.top_logprobs:
-                common_params.update(
-                    {
-                        "logprobs": True,
-                        "top_logprobs": request.top_logprobs,
-                    }
+                if self._model_parameters.supports_reasoning and reasoning_effort != "none":
+                    logger.warning(
+                        f"Model {self._model} does not support logprobs when reasoning is enabled.  Ignoring logprobs parameter."
+                    )
+                else:
+                    common_params.update(
+                        {
+                            "logprobs": True,
+                            "top_logprobs": request.top_logprobs,
+                        }
+                    )
+            if profile_configuration and profile_configuration.reasoning_effort:
+                common_params["reasoning_effort"] = (
+                    profile_configuration.reasoning_effort
                 )
-            if profile_configuration:
-                common_params.update(profile_configuration.additional_parameters)
+            if profile_configuration and profile_configuration.verbosity:
+                common_params["verbosity"] = profile_configuration.verbosity
 
             # Choose between parse and create based on structured_output
             if request.structured_output:
-                common_params["response_format"] = request.structured_output.pydantic_model
-                response = await self._client.beta.chat.completions.parse(**common_params)
+                common_params["response_format"] = (
+                    request.structured_output.pydantic_model
+                )
+                try:
+                    response = await self._client.beta.chat.completions.parse(
+                        **common_params
+                    )
+                except PydanticValidationError as e:
+                    # Parsing can also fail in a custom validator, even for valid JSON.
+                    return FatalException(
+                        _structured_output_validation_error(self._model, request, e)
+                    )
             else:
                 response = await self._client.chat.completions.create(**common_params)
 
@@ -132,16 +172,25 @@ class OpenAIChatCompletionsCore:
             usage: CompletionUsage = response.usage
 
             cached_input_tokens = (
-                usage.prompt_tokens_details.cached_tokens
+                (usage.prompt_tokens_details.cached_tokens or 0)
                 if usage.prompt_tokens_details
                 else 0
             )
-            uncached_input_tokens = usage.prompt_tokens - cached_input_tokens
+            cached_input_tokens_written = (
+                (usage.prompt_tokens_details.cache_write_tokens or 0)
+                if usage.prompt_tokens_details
+                else 0
+            )
+            uncached_input_tokens = (
+                usage.prompt_tokens
+                - cached_input_tokens
+                - cached_input_tokens_written
+            )
             total_prompt_tokens = usage.prompt_tokens
 
             # Extract reasoning (thinking) tokens if available
             reasoning_tokens = (
-                usage.completion_tokens_details.reasoning_tokens
+                (usage.completion_tokens_details.reasoning_tokens or 0)
                 if usage.completion_tokens_details
                 else 0
             )
@@ -170,6 +219,7 @@ class OpenAIChatCompletionsCore:
                 model_name=self._model,
                 uncached_input_tokens=uncached_input_tokens,
                 cached_input_tokens_read=cached_input_tokens,
+                cached_input_tokens_written=cached_input_tokens_written,
                 output_tokens=total_output_tokens,
             )
             completion = completion_choice.message.content
@@ -187,10 +237,12 @@ class OpenAIChatCompletionsCore:
             return TransientException(e)
 
         except RateLimitError as e:
-            if e.response and e.response.json()["error"]["type"] == "insufficient_quota":
+            if is_insufficient_quota_error(e):
                 logger.error(f"Insufficient quota on {self._model_provider.value} provider: {e}")
                 return FatalException(e)
-            return TransientException(e)
+            if is_scheduler_retryable_openai_error(e):
+                return TransientException(e)
+            return FatalException(e)
 
         except NotFoundError as e:
             # During our CI tests, where we run a larger set of tests, we've seen an intermittent 404 error
@@ -205,6 +257,12 @@ class OpenAIChatCompletionsCore:
                 return FatalException(e)
 
         except OpenAIError as e:
+            if is_scheduler_retryable_openai_error(e):
+                return TransientException(e)
+            return FatalException(e)
+
+        except ValidationError as e:
+            # Deterministic request-construction failure: retrying cannot help.
             return FatalException(e)
 
     def get_request_key(self, request: FenicCompletionsRequest) -> str:
@@ -218,7 +276,11 @@ class OpenAIChatCompletionsCore:
         """
         return generate_completion_request_key(request)
 
-    def get_max_output_token_request_limit(self, request: FenicCompletionsRequest, profile_config:OpenAICompletionProfileConfiguration) -> Optional[int]:
+    def get_max_output_token_request_limit(
+        self,
+        request: FenicCompletionsRequest,
+        profile_config: OpenAICompletionProfileConfiguration,
+    ) -> Optional[int]:
         """Return the maximum output token limit for a request.
 
         Returns None if max_completion_tokens is not provided (no limit should be set).
@@ -226,4 +288,69 @@ class OpenAIChatCompletionsCore:
         """
         if request.max_completion_tokens is None:
             return None
-        return request.max_completion_tokens + profile_config.expected_additional_reasoning_tokens
+        return validate_effective_output_token_limit(
+            model_provider=self._model_provider,
+            model_name=self._model,
+            model_max_output_tokens=self._model_parameters.max_output_tokens,
+            requested_completion_tokens=request.max_completion_tokens,
+            estimated_reasoning_tokens=(
+                profile_config.expected_additional_reasoning_tokens
+                if profile_config
+                else 0
+            ),
+        )
+
+
+_MAX_RAW_PREVIEW_CHARS = 200
+_MAX_VALIDATION_MESSAGE_CHARS = 1000
+
+
+def _structured_output_validation_error(model, request, error):
+    """Build a bounded diagnostic without blaming schema-valid custom validation."""
+    schema_name = (
+        request.structured_output.pydantic_model.__name__
+        if request.structured_output is not None
+        else "unknown"
+    )
+    details = error.errors(include_url=False, include_context=False)
+    raw_input = next((item["input"] for item in details if "input" in item), None)
+    preview = _truncate_preview(raw_input, _MAX_RAW_PREVIEW_CHARS)
+    operator = request.operation_name or "unknown operator"
+    summary = []
+    for item in details[:3]:
+        location = _truncate_preview(item.get("loc", ()), 80)
+        error_type = _bounded_validation_text(item.get("type", "unknown"), 40)
+        # Arbitrary validator messages may embed the full input or URLs.
+        description = (
+            "Invalid JSON"
+            if error_type == "json_invalid"
+            else "Input could not be validated"
+        )
+        summary.append(f"{location} [{error_type}]: {description}")
+    if len(details) > 3:
+        summary.append("...")
+    error_count = error.error_count()
+    message = (
+        f"Structured output for {_bounded_validation_text(operator, 80)} "
+        f"from model '{_bounded_validation_text(model, 80)}' could not be validated "
+        f"against {_bounded_validation_text(schema_name, 80)}. "
+        f"Validation input preview: {preview}. "
+        f"{error_count} validation error{'s' if error_count != 1 else ''}: "
+        + "; ".join(summary)
+    )
+    diagnostic = ExecutionError(
+        _bounded_validation_text(message, _MAX_VALIDATION_MESSAGE_CHARS)
+    )
+    diagnostic.__cause__ = error
+    return diagnostic
+
+
+def _bounded_validation_text(text, max_chars):
+    """Escape line breaks before bounding diagnostic text."""
+    text = str(text).replace("\r", "\\r").replace("\n", "\\n")
+    return text if len(text) <= max_chars else text[: max_chars - 3] + "..."
+
+
+def _truncate_preview(value, max_chars):
+    """Return a capped, single-line string preview of value."""
+    return _bounded_validation_text(repr(value), max_chars)

@@ -10,7 +10,6 @@ import polars as pl
 
 from fenic._backends.local.lineage import OperatorLineage
 from fenic._backends.local.physical_plan.utils import apply_ingestion_coercions
-from fenic._backends.local.semantic_operators.cluster import Cluster
 from fenic.core._logical_plan.plans import CacheInfo, CentroidInfo
 from fenic.core.error import ExecutionError, InternalError
 
@@ -23,6 +22,27 @@ from fenic._backends.local.physical_plan.base import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _is_identity_projection(
+    projections: List[pl.Expr], columns: List[str]
+) -> bool:
+    """Return whether projections preserve every input column in its current order."""
+    return len(projections) == len(columns) and all(
+        projection.meta.is_column()
+        and projection.meta.output_name() == column
+        for projection, column in zip(projections, columns, strict=True)
+    )
+
+
+def _align_union_right_dataframe(
+    left_df: pl.DataFrame, right_df: pl.DataFrame
+) -> pl.DataFrame:
+    """Align only a differently ordered right side to the left union schema."""
+    if right_df.columns == left_df.columns:
+        return right_df
+    return right_df.select(left_df.columns)
+
 
 @dataclass(frozen=True)
 class SeriesLiteralCheck:
@@ -56,6 +76,8 @@ class ProjectionExec(PhysicalPlan):
                         f"{check.expected_length}, but the DataFrame has {df_height} rows. "
                         "Series data must match the DataFrame height."
                     )
+        if _is_identity_projection(self.projections, child_df.columns):
+            return child_df
         return child_df.select(self.projections)
 
 
@@ -139,8 +161,8 @@ class UnionExec(PhysicalPlan):
         left_df = child_dfs[0]
         right_df = child_dfs[1]
 
-        # Align right dataframe columns with left dataframe
-        right_df_aligned = right_df.select(left_df.columns)
+        # Align the right dataframe only when its column order differs.
+        right_df_aligned = _align_union_right_dataframe(left_df, right_df)
         combined = pl.concat([left_df, right_df_aligned], how="vertical")
         return combined
 
@@ -273,43 +295,20 @@ class ExplodeWithIndexExec(PhysicalPlan):
     def execute_node(self, child_dfs: List[pl.DataFrame]) -> pl.DataFrame:
         if len(child_dfs) != 1:
             raise ValueError("Unreachable: ExplodeWithIndexExec expects 1 child")
-        child_df = child_dfs[0]
+        return self._explode_with_index(child_dfs[0])
 
-        # Add the array column if it's an expression
-        child_df = child_df.with_columns(self.physical_expr)
-
-        # Add a temporary row index to track original rows
-        child_df = child_df.with_row_index("__explode_row_id")
-
-        # Explode the array column
-        exploded_df = child_df.explode(self.col_name)
-
-        if self.keep_null_and_empty:
-            # For outer explode, we need to handle null/empty arrays specially
-            # Add the position column, but set it to null for null/empty arrays
-            exploded_df = exploded_df.with_columns(
-                pl.when(pl.col(self.col_name).is_not_null())
-                .then(pl.int_range(pl.len(), dtype=pl.Int64).over("__explode_row_id", mapping_strategy="group_to_rows"))
-                .otherwise(None)
-                .alias(self.index_name)
-            )
-        else:
-            # Filter out nulls in the exploded column for regular explode
+    def _explode_with_index(self, df: pl.DataFrame) -> pl.DataFrame:
+        df = df.with_columns(self.physical_expr)
+        df = df.with_columns(
+            pl.int_ranges(
+                0, pl.col(self.col_name).list.len(), dtype=pl.Int64
+            ).alias(self.index_name)
+        )
+        exploded_df = df.explode([self.col_name, self.index_name])
+        if not self.keep_null_and_empty:
             exploded_df = exploded_df.filter(pl.col(self.col_name).is_not_null())
-            # Add the position column (0-based index within each original row)
-            exploded_df = exploded_df.with_columns(
-                pl.int_range(pl.len(), dtype=pl.Int64)
-                .over("__explode_row_id", mapping_strategy="group_to_rows")
-                .alias(self.index_name)
-            )
-
-        # Drop the temporary row index
-        exploded_df = exploded_df.drop("__explode_row_id")
-
-        # Rename the exploded column if needed
         if self.value_name != self.col_name:
             exploded_df = exploded_df.rename({self.col_name: self.value_name})
-
         return exploded_df
 
     def with_children(self, children: List[PhysicalPlan]) -> PhysicalPlan:
@@ -331,10 +330,7 @@ class ExplodeWithIndexExec(PhysicalPlan):
         leaf_nodes: List[OperatorLineage],
     ) -> Tuple[OperatorLineage, pl.DataFrame]:
         child_operator, child_df = self.children[0].build_node_lineage(leaf_nodes)
-        exploded_df = child_df.explode(self.col_name)
-        # Filter out nulls unless keep_null_and_empty is True
-        if not self.keep_null_and_empty:
-            exploded_df = exploded_df.filter(pl.col(self.col_name).is_not_null())
+        exploded_df = self._explode_with_index(child_df)
         exploded_df = exploded_df.with_columns(
             pl.col("_uuid").alias("_backwards_uuid"),
         )
@@ -583,6 +579,8 @@ class SemanticClusterExec(PhysicalPlan):
         child_df = child_df.with_columns(self.by_expr.alias(self.by_expr_name))
 
         # Perform clustering and add cluster metadata columns
+        from fenic._backends.local.semantic_operators.cluster import Cluster
+
         clustered_df = Cluster(
             child_df,
             self.by_expr_name,

@@ -101,11 +101,45 @@ just preview-docs
 uv run --group docs mkdocs serve
 ```
 
+#### Measuring Install Footprint
+
+To compare the installed size of fenic with different extras, run:
+
+```bash
+uv run --env-file .env python tools/package_size_matrix.py
+```
+
+The tool creates temporary `uv` projects that depend on the local checkout, syncs each
+project, and reports the resulting `site-packages` and `.venv` sizes along with the
+largest installed distributions. By default it measures `core`, `pdf`, `cluster`,
+`sim-join`, and `pdf,cluster,sim-join`.
+
+To choose a custom matrix:
+
+```bash
+uv run --env-file .env python tools/package_size_matrix.py \
+  --combo core \
+  --combo google \
+  --combo google,pdf \
+  --combo pdf,cluster,sim-join
+```
+
 ---
 
 ## ✅ Running Tests
 
 ### Python Tests
+
+### CI matrix
+
+Pull requests run local tests on the supported Python boundaries: 3.10 and
+3.14. Add the `ci:full-matrix` label when a change needs the complete Python
+3.10 through 3.14 matrix, dependency-resolution variants, and cloud coverage.
+
+The full matrix also runs on the daily schedule. Merge-queue checks use the
+boundary matrix so that queue latency stays bounded. Intermediate Python
+versions are covered before merge when a pull request carries the label, and
+on the scheduled full-matrix run.
 
 Run a specific test file:
 
@@ -123,24 +157,24 @@ uv run pytest -m "not cloud" tests
 
 Run all tests against a different **language model provider/model name**:
 
-- OpenAI/gpt-4.1-nano (Default)
+- OpenAI/gpt-6-luna (Default, reasoning disabled)
 
 ```bash
-uv run pytest --language-model-provider=openai --language-model-name='gpt-4.1-nano'
+uv run pytest --language-model-provider=openai --language-model-name='gpt-6-luna'
 ```
 
-- Anthropic/claude-3-5-haiku-latest
+- Anthropic/claude-haiku-4-5
 
 ```bash
 uv sync --extra=anthropic
-uv run pytest --language-model-provider=anthropic --language-model-name='claude-3-5-haiku-latest'
+uv run pytest --language-model-provider=anthropic --language-model-name='claude-haiku-4-5'
 ```
 
-- Google/2.0-flash-lite
+- Google/2.5-flash-lite
 
 ```bash
 uv sync --extra=google
-uv run pytest --embedding-model-provider=google-developer --language-model-name='gemini-2.0-flash-lite'
+uv run pytest --language-model-provider=google-developer --language-model-name='gemini-2.5-flash-lite'
 ```
 
 Run all tests against a different **embeddings model provider/model name**:

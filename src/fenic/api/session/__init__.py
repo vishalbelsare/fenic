@@ -1,6 +1,7 @@
 """Session module for managing query execution context and state."""
 
 from fenic.api.session.config import (
+    AdaptiveTokenEstimationConfig,
     AnthropicLanguageModel,
     CloudConfig,
     CloudExecutorSize,
@@ -9,12 +10,16 @@ from fenic.api.session.config import (
     GoogleDeveloperLanguageModel,
     GoogleVertexEmbeddingModel,
     GoogleVertexLanguageModel,
+    LLMResponseCacheConfig,
     ModelConfig,
+    OpenAICompatibleEmbeddingModel,
+    OpenAICompatibleLanguageModel,
     OpenAIEmbeddingModel,
     OpenAILanguageModel,
     OpenRouterLanguageModel,
     SemanticConfig,
     SessionConfig,
+    TypeSafeLanguageModel,
 )
 from fenic.api.session.session import Session
 
@@ -24,6 +29,8 @@ __all__ = [
     "SemanticConfig",
     "OpenAILanguageModel",
     "OpenAIEmbeddingModel",
+    "OpenAICompatibleLanguageModel",
+    "OpenAICompatibleEmbeddingModel",
     "AnthropicLanguageModel",
     "GoogleDeveloperEmbeddingModel",
     "GoogleDeveloperLanguageModel",
@@ -34,4 +41,7 @@ __all__ = [
     "CloudExecutorSize",
     "CohereEmbeddingModel",
     "OpenRouterLanguageModel",
+    "TypeSafeLanguageModel",
+    "LLMResponseCacheConfig",
+    "AdaptiveTokenEstimationConfig",
 ]

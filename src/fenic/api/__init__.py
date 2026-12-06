@@ -57,6 +57,7 @@ from fenic.api.mcp import (
     run_mcp_server_sync,
 )
 from fenic.api.session import (
+    AdaptiveTokenEstimationConfig,
     AnthropicLanguageModel,
     CloudConfig,
     CohereEmbeddingModel,
@@ -64,12 +65,16 @@ from fenic.api.session import (
     GoogleDeveloperLanguageModel,
     GoogleVertexEmbeddingModel,
     GoogleVertexLanguageModel,
+    LLMResponseCacheConfig,
+    OpenAICompatibleEmbeddingModel,
+    OpenAICompatibleLanguageModel,
     OpenAIEmbeddingModel,
     OpenAILanguageModel,
     OpenRouterLanguageModel,
     SemanticConfig,
     Session,
     SessionConfig,
+    TypeSafeLanguageModel,
 )
 
 __all__ = [
@@ -78,6 +83,8 @@ __all__ = [
     "SessionConfig",
     "OpenAILanguageModel",
     "OpenAIEmbeddingModel",
+    "OpenAICompatibleLanguageModel",
+    "OpenAICompatibleEmbeddingModel",
     "AnthropicLanguageModel",
     "CohereEmbeddingModel",
     "GoogleDeveloperEmbeddingModel",
@@ -85,8 +92,10 @@ __all__ = [
     "GoogleVertexEmbeddingModel",
     "GoogleVertexLanguageModel",
     "OpenRouterLanguageModel",
+    "TypeSafeLanguageModel",
     "SemanticConfig",
     "CloudConfig",
+    "AdaptiveTokenEstimationConfig",
     # IO
     "DataFrameReader",
     "DataFrameWriter",
@@ -149,6 +158,7 @@ __all__ = [
     "run_mcp_server_async",
     "run_mcp_server_asgi",
     "SystemToolConfig",
+    "LLMResponseCacheConfig",
     # Date and time functions
     "dt",
 ]

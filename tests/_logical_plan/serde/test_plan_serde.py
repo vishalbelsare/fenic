@@ -9,7 +9,10 @@ from pydantic import BaseModel, Field
 from fenic import (
     ColumnField,
     DataFrame,
+    EmbeddingType,
     IntegerType,
+    JsonType,
+    MarkdownType,
     Schema,
     Session,
     col,
@@ -49,7 +52,10 @@ from fenic.core._logical_plan.plans import (
 )
 from fenic.core._serde.cloudpickle_serde import CloudPickleSerde
 from fenic.core._serde.proto.errors import SerializationError
-from fenic.core._serde.proto.plan_serde import serialize_logical_plan
+from fenic.core._serde.proto.plan_serde import (
+    deserialize_logical_plan,
+    serialize_logical_plan,
+)
 from fenic.core._serde.proto.proto_serde import ProtoSerde
 from fenic.core._serde.proto.serde_context import SerdeContext
 from fenic.core._serde.serde_protocol import SupportsLogicalPlanSerde
@@ -252,6 +258,95 @@ def test_basic_plan(local_session, serde_implementation: SupportsLogicalPlanSerd
     _ = _test_plan_serialization(plan, local_session._session_state, serde_implementation)
 
 
+def test_semantic_join_request_timeout_proto_serde(local_session):
+    """Preserve semantic join request timeouts and old omitted fields."""
+    left = local_session.create_dataframe({"left": ["one"]})
+    right = local_session.create_dataframe({"right": ["one"]})
+    plan = left.semantic.join(
+        right,
+        "Compare {{ left_on }} with {{ right_on }}",
+        left_on=col("left"),
+        right_on=col("right"),
+        request_timeout=9,
+    )._logical_plan
+    context = SerdeContext()
+    serialized = serialize_logical_plan(plan, context)
+
+    assert serialized.semantic_join.HasField("request_timeout")
+    assert deserialize_logical_plan(
+        serialized, context
+    ).request_timeout == 9
+
+    serialized.semantic_join.ClearField("request_timeout")
+    assert deserialize_logical_plan(
+        serialized, context
+    ).request_timeout is None
+
+
+@pytest.mark.parametrize("serde_implementation", serde_implementations)
+def test_inmemory_source_with_explicit_schema_round_trips(
+    local_session,
+    serde_implementation: SupportsLogicalPlanSerde,
+):
+    schema = Schema([
+        ColumnField("id", IntegerType),
+        ColumnField("payload", JsonType),
+    ])
+    df = local_session.create_dataframe(
+        {"id": ["1"], "payload": ['{"ok": true}']},
+        schema=schema,
+    )
+    deserialized_df = _test_plan_serialization(
+        df._logical_plan,
+        local_session._session_state,
+        serde_implementation,
+    )
+    assert deserialized_df.schema == schema
+    assert deserialized_df._logical_plan == df._logical_plan
+
+
+@pytest.mark.parametrize("serde_implementation", serde_implementations)
+def test_inmemory_source_with_markdown_schema_round_trips(
+    local_session,
+    serde_implementation: SupportsLogicalPlanSerde,
+):
+    schema = Schema([
+        ColumnField("id", IntegerType),
+        ColumnField("body", MarkdownType),
+    ])
+    df = local_session.create_dataframe(
+        {"id": ["1"], "body": ["# Hello"]},
+        schema=schema,
+    )
+    deserialized_df = _test_plan_serialization(
+        df._logical_plan,
+        local_session._session_state,
+        serde_implementation,
+    )
+    assert deserialized_df.schema == schema
+    assert deserialized_df._logical_plan == df._logical_plan
+
+
+@pytest.mark.parametrize("serde_implementation", serde_implementations)
+def test_inmemory_source_with_embedding_schema_round_trips(
+    local_session,
+    serde_implementation: SupportsLogicalPlanSerde,
+):
+    schema = Schema([
+        ColumnField("embedding", EmbeddingType(dimensions=3, embedding_model="test")),
+    ])
+    df = local_session.create_dataframe(
+        {"embedding": [[1.0, 2.0, 3.0]]},
+        schema=schema,
+    )
+    deserialized_df = _test_plan_serialization(
+        df._logical_plan,
+        local_session._session_state,
+        serde_implementation,
+    )
+    assert deserialized_df.schema == schema
+
+
 @pytest.mark.parametrize("serde_implementation", serde_implementations)
 def test_transform_plans(local_session, serde_implementation: SupportsLogicalPlanSerde):
     # Create base DataFrame
@@ -310,6 +405,7 @@ def test_transform_plans(local_session, serde_implementation: SupportsLogicalPla
 
 
 @pytest.mark.parametrize("serde_implementation", serde_implementations)
+@pytest.mark.requires_provider_key
 def test_join_plans(local_session, serde_implementation: SupportsLogicalPlanSerde):
     # Create DataFrames for joining
     left = local_session.create_dataframe({"id": [1, 2, 3], "name": ["a", "b", "c"]})
@@ -354,6 +450,7 @@ def test_join_plans(local_session, serde_implementation: SupportsLogicalPlanSerd
 
 
 @pytest.mark.parametrize("serde_implementation", serde_implementations)
+@pytest.mark.requires_provider_key
 def test_aggregate_plans(local_session, serde_implementation: SupportsLogicalPlanSerde):
     # Create DataFrame for aggregation
     df = local_session.create_dataframe(

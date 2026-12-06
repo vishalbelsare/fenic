@@ -1,5 +1,174 @@
 # Changelog
 
+## Unreleased
+
+### Performance Improvements
+
+* reduce the default install footprint by moving PDF parsing, clustering, and similarity join dependencies behind opt-in `pdf`, `cluster`, and `sim-join` extras
+
+## [0.13.0](https://github.com/typedef-ai/fenic/compare/v0.12.0...v0.13.0) (2026-08-18)
+
+
+### Features
+
+* add Gemini 3.7 Flash support ([#370](https://github.com/typedef-ai/fenic/issues/370)) ([9382820](https://github.com/typedef-ai/fenic/commit/93828206c0dd5c7a0c47dde03e13ffd14c4722c3))
+* remove retired Claude Opus 4.1 ([#371](https://github.com/typedef-ai/fenic/issues/371)) ([8224ff9](https://github.com/typedef-ai/fenic/commit/8224ff9b98d6f98c4929326133d34dac9d3932fa))
+* support Python 3.13 and 3.14 ([#357](https://github.com/typedef-ai/fenic/issues/357)) ([55a3e91](https://github.com/typedef-ai/fenic/commit/55a3e91ef6d0c50486b5275839a7f046361edc90))
+
+
+### Bug Fixes
+
+* **ci:** avoid Lob false positives in pytest names ([#362](https://github.com/typedef-ai/fenic/issues/362)) ([e619187](https://github.com/typedef-ai/fenic/commit/e619187ff1eedccc668a510e34c7a88084affb67))
+* **inference:** handle nullable usage detail tokens ([#380](https://github.com/typedef-ai/fenic/issues/380)) ([bdbf633](https://github.com/typedef-ai/fenic/commit/bdbf6330967fbcc18d37461e75cd59297402c0ce))
+
+
+### Performance Improvements
+
+* **local:** avoid redundant DataFrame work and bound sim-join memory ([#361](https://github.com/typedef-ai/fenic/issues/361)) ([2c3adc5](https://github.com/typedef-ai/fenic/commit/2c3adc5c1d4ea6ce0060eca89904a41bf502139f))
+
+## [0.12.0](https://github.com/typedef-ai/fenic/compare/v0.11.0...v0.12.0) (2026-07-29)
+
+
+### Features
+
+* add Anthropic Claude Opus 5 support ([#337](https://github.com/typedef-ai/fenic/issues/337)) ([2d6d093](https://github.com/typedef-ai/fenic/commit/2d6d093ba101a097e4ea83b0b6d9910e7f3ac1c3))
+* **google:** support Gemini 3.6 Flash and 3.5 Flash-Lite ([#334](https://github.com/typedef-ai/fenic/issues/334)) ([69ec6d3](https://github.com/typedef-ai/fenic/commit/69ec6d3882a7f9fb2931f91c577ec168f8b32639))
+* **mcp:** migrate the Fenic documentation service ([#345](https://github.com/typedef-ai/fenic/issues/345)) ([0d399c4](https://github.com/typedef-ai/fenic/commit/0d399c4338a4838f0590b2253d8545cb1dc2601e))
+
+
+### Bug Fixes
+
+* **anthropic:** force formatter with adaptive thinking ([#342](https://github.com/typedef-ai/fenic/issues/342)) ([28b9f15](https://github.com/typedef-ai/fenic/commit/28b9f1523a841d4f8a4dbd178e337120fa487aef))
+* **openrouter:** guarantee structured tool outputs ([#343](https://github.com/typedef-ai/fenic/issues/343)) ([020fba3](https://github.com/typedef-ai/fenic/commit/020fba35e9ef1d88fd106bc50a98c9f4ec78e264))
+
+
+### Documentation
+
+* clean up internal-doc exclusions ([#340](https://github.com/typedef-ai/fenic/issues/340)) ([5632218](https://github.com/typedef-ai/fenic/commit/5632218951a8c5dd536836285734dd1118996785))
+* improve crawler and LLM discoverability ([#335](https://github.com/typedef-ai/fenic/issues/335)) ([b055b64](https://github.com/typedef-ai/fenic/commit/b055b6462fe5a4e9e35f124f5394910303a4cb85))
+* move td-flow artifacts out of the published docs site into specs/ ([#336](https://github.com/typedef-ai/fenic/issues/336)) ([5d97566](https://github.com/typedef-ai/fenic/commit/5d97566519222e882c903dfb7563cb75861c8cf3))
+
+## [0.11.0](https://github.com/typedef-ai/fenic/compare/v0.10.0...v0.11.0) (2026-07-15)
+
+
+### Features
+
+* add GPT-5.6 and Claude 5 models ([#328](https://github.com/typedef-ai/fenic/issues/328)) ([fee3b2b](https://github.com/typedef-ai/fenic/commit/fee3b2b55bb3476fed05529ecbe03a703a67ab40))
+* **mcp:** add literal mode to generated search tools ([#326](https://github.com/typedef-ai/fenic/issues/326)) ([66bdaeb](https://github.com/typedef-ai/fenic/commit/66bdaeb2965a456ae524597d0919b573e1cdeaab))
+* move heavyweight local features behind extras ([#310](https://github.com/typedef-ai/fenic/issues/310)) ([3f42887](https://github.com/typedef-ai/fenic/commit/3f428874767a67321cd6468617c6908329245ae8))
+* **session:** create_dataframe accepts an optional Schema ([#329](https://github.com/typedef-ai/fenic/issues/329)) ([af29461](https://github.com/typedef-ai/fenic/commit/af2946155d75248ed0ae43ce344029bb50f74f01))
+
+
+### Bug Fixes
+
+* cap DuckDB below hf regression ([#324](https://github.com/typedef-ai/fenic/issues/324)) ([63766a3](https://github.com/typedef-ai/fenic/commit/63766a3537882d550786cd74be324d0e7cf38a82))
+* **ci:** harden fenic-mechanics FIX-mode failure + rename handling ([#332](https://github.com/typedef-ai/fenic/issues/332)) ([7441574](https://github.com/typedef-ai/fenic/commit/74415746926c3c5e7537f196cf218b7d0cc0464f))
+* **ci:** sign the fenic-mechanics release-PR reference commit ([#331](https://github.com/typedef-ai/fenic/issues/331)) ([f4d9247](https://github.com/typedef-ai/fenic/commit/f4d9247ac8f3bdb791e144e75002ad1a1c0cbe7e))
+
+## [0.10.0](https://github.com/typedef-ai/fenic/compare/v0.9.0...v0.10.0) (2026-06-25)
+
+
+### Features
+
+* adaptive output-token estimation + settlement for rate limiting ([#313](https://github.com/typedef-ai/fenic/issues/313)) ([46a78bf](https://github.com/typedef-ai/fenic/commit/46a78bff9e3165e0ba03e65823be0f0be61f06f2))
+* agent-enablement tooling — fenic-mechanics skill, `fenic check`, cross-agent install ([#322](https://github.com/typedef-ai/fenic/issues/322)) ([785851e](https://github.com/typedef-ai/fenic/commit/785851e1508af55633582cd8fcea5154e0871f67))
+* support Anthropic effort profiles ([#308](https://github.com/typedef-ai/fenic/issues/308)) ([192f159](https://github.com/typedef-ai/fenic/commit/192f159aa41a680bcc51d347a6d0ccd2c366139a))
+* update frontier model catalog ([#307](https://github.com/typedef-ai/fenic/issues/307)) ([fcba823](https://github.com/typedef-ai/fenic/commit/fcba823d6b082b4d201e47dffcd87fd9259d22cd))
+
+
+### Bug Fixes
+
+* clean up sim join vector indexes ([#320](https://github.com/typedef-ai/fenic/issues/320)) ([4963921](https://github.com/typedef-ai/fenic/commit/496392159c062e8dc41af7062e6edf0f5f2692f2))
+
+
+### Performance Improvements
+
+* skip derived sim join vector columns ([#321](https://github.com/typedef-ai/fenic/issues/321)) ([2793e1f](https://github.com/typedef-ai/fenic/commit/2793e1f5bc3453b5d936ee1034864fe3aba6eec5))
+
+
+### Documentation
+
+* rewrite README around semantic DataFrames framing ([#312](https://github.com/typedef-ai/fenic/issues/312)) ([95df6e4](https://github.com/typedef-ai/fenic/commit/95df6e4f79c863ce2b49e44471172dd91b5a89e4))
+
+## [0.9.0](https://github.com/typedef-ai/fenic/compare/v0.8.0...v0.9.0) (2026-04-10)
+
+
+### Features
+
+* add base_url support for OpenAI and Anthropic model configs ([#301](https://github.com/typedef-ai/fenic/issues/301)) ([0bb7bc6](https://github.com/typedef-ai/fenic/commit/0bb7bc651324c70ef156bfb63f5d71e53071ad02))
+
+
+### Bug Fixes
+
+* replace deprecated OpenRouter pdf-text engine with cloudflare-ai ([#303](https://github.com/typedef-ai/fenic/issues/303)) ([1a6bf19](https://github.com/typedef-ai/fenic/commit/1a6bf1933d95f916c7a5d4cfae182f26c3f95df9))
+
+## [0.8.0](https://github.com/typedef-ai/fenic/compare/v0.7.0...v0.8.0) (2026-03-26)
+
+
+### Features
+
+* Accept Markdown and Json types in text functions ([#297](https://github.com/typedef-ai/fenic/issues/297)) ([1be58f4](https://github.com/typedef-ai/fenic/commit/1be58f43baea7065dceb697477bc744d89fa8444))
+* add new models to the model catalog ([#295](https://github.com/typedef-ai/fenic/issues/295)) ([1557d2f](https://github.com/typedef-ai/fenic/commit/1557d2f97fb6bc2174a0237ca0b6479d868e897f))
+
+
+### Bug Fixes
+
+* update cohere test to match current SDK error message ([#296](https://github.com/typedef-ai/fenic/issues/296)) ([077da4c](https://github.com/typedef-ai/fenic/commit/077da4c0940470ef6bb83dfbf5801f94ff414d5c))
+
+## [0.7.0](https://github.com/typedef-ai/fenic/compare/v0.6.0...v0.7.0) (2025-12-19)
+
+
+### Features
+
+* update google-genai for thinking level, add support for gemini-3-flash preview, fix pricing for gemini-3-pro ([#289](https://github.com/typedef-ai/fenic/issues/289)) ([cea180f](https://github.com/typedef-ai/fenic/commit/cea180f2a13ec2d27624dfb8e517e5f5aada17cb))
+
+
+### Bug Fixes
+
+* cloud session and interface respects skip_usage_summary ([#288](https://github.com/typedef-ai/fenic/issues/288)) ([7978ea5](https://github.com/typedef-ai/fenic/commit/7978ea5ef4b839aa22766c2ab0e45d7d767b52ce))
+* remove gpt-5.1 codex since fenic doesn't currently support its responses API ([#281](https://github.com/typedef-ai/fenic/issues/281)) ([54f7ec8](https://github.com/typedef-ai/fenic/commit/54f7ec80f69cb3bf20ffd3ffaa006b8ebab70b23))
+
+
+### Documentation
+
+* Readme updates ([#283](https://github.com/typedef-ai/fenic/issues/283)) ([65fdc84](https://github.com/typedef-ai/fenic/commit/65fdc84e1d5194c9c0165e822f20ec6f6b5d4525))
+
+## [0.6.0](https://github.com/typedef-ai/fenic/compare/v0.5.0...v0.6.0) (2025-12-04)
+
+
+### Features
+
+* add `with_columns` with parallel execution ([#246](https://github.com/typedef-ai/fenic/issues/246)) ([16aea46](https://github.com/typedef-ai/fenic/commit/16aea46ee5d685424187713dcb7282d965f73bfe))
+* add array_* functions ([#243](https://github.com/typedef-ai/fenic/issues/243)) ([727074b](https://github.com/typedef-ai/fenic/commit/727074be674e91e6254d110adcde028e49606322))
+* Add openai support for semantic parse_pdf ([#253](https://github.com/typedef-ai/fenic/issues/253)) ([e3f58cd](https://github.com/typedef-ai/fenic/commit/e3f58cd9389f4c61513d3d6bf004a1b7c06996e0))
+* Add pdf_parsing to openrouter ([#257](https://github.com/typedef-ai/fenic/issues/257)) ([8935115](https://github.com/typedef-ai/fenic/commit/893511513acc2724e72bdb16c8657ed9f73420cc))
+* Add support for claude opus 4.5 and haiku 4.5 ([#280](https://github.com/typedef-ai/fenic/issues/280)) ([e1b620e](https://github.com/typedef-ai/fenic/commit/e1b620e84099901cb17270443b4876702b077892))
+* add support for gemini3 pro ([#279](https://github.com/typedef-ai/fenic/issues/279)) ([eb68769](https://github.com/typedef-ai/fenic/commit/eb68769d3256c9e2ec0762156d6dd3727a56088c))
+* add support for gpt-5.1 ([#278](https://github.com/typedef-ai/fenic/issues/278)) ([88602ac](https://github.com/typedef-ai/fenic/commit/88602ac0ccb955aca33ff5477080475d50d99e3f))
+* add support for pyspark equivalent `explode_outer`, `posexplode`/`posexplode_outer` (via explode_with_index) ([#249](https://github.com/typedef-ai/fenic/issues/249)) ([8b035ca](https://github.com/typedef-ai/fenic/commit/8b035cad615ef76dce0aa94ed344de7292fce8c5))
+* add support for sum_distinct, count_distinct, approx_count_distinct ([#242](https://github.com/typedef-ai/fenic/issues/242)) ([538dfa7](https://github.com/typedef-ai/fenic/commit/538dfa7cc314bad1801af1aff9fe4347a9d7c69d))
+* fenic agents ([#267](https://github.com/typedef-ai/fenic/issues/267)) ([03bda18](https://github.com/typedef-ai/fenic/commit/03bda186bc703354bf8306138f94f0ce275e3421))
+* implement regexp_* text functions ([#247](https://github.com/typedef-ai/fenic/issues/247)) ([87ef261](https://github.com/typedef-ai/fenic/commit/87ef2613f2942a147afb4a98b969384c5e426c64))
+* llm response caching ([#269](https://github.com/typedef-ai/fenic/issues/269)) ([54f2f3e](https://github.com/typedef-ai/fenic/commit/54f2f3e656f09798aefed4a9f19744119cde94b9))
+* Make timeouts configurable in semantic LLM operations ([#270](https://github.com/typedef-ai/fenic/issues/270)) ([cbf16eb](https://github.com/typedef-ai/fenic/commit/cbf16eb0ab707676329100951bb65aecaeed0967))
+* pdf parsing evaluation tool and test pipeline ([#260](https://github.com/typedef-ai/fenic/issues/260)) ([20f2801](https://github.com/typedef-ai/fenic/commit/20f280181b00e5b15aaee1bd363044a9cafbec41))
+* tweak pdf parser for corner cases and add 120s demo ([#259](https://github.com/typedef-ai/fenic/issues/259)) ([7c7454a](https://github.com/typedef-ai/fenic/commit/7c7454af9ebd56a599a161abb392d7339eeb330e))
+
+
+### Bug Fixes
+
+* assumptions about model attributes returned by OpenRouter API ([#261](https://github.com/typedef-ai/fenic/issues/261)) ([ab260bc](https://github.com/typedef-ai/fenic/commit/ab260bce6ba85f92774cfe8717770f0b33c46f08))
+* embedded image links in 120s demo notebooks ([#255](https://github.com/typedef-ai/fenic/issues/255)) ([d44974b](https://github.com/typedef-ai/fenic/commit/d44974b9c91dd811c1a68e72311cab7ed8ee5ced))
+* gemini vertex 2.0 flash models don't support profiles ([#254](https://github.com/typedef-ai/fenic/issues/254)) ([c99b9ac](https://github.com/typedef-ai/fenic/commit/c99b9acb3a48cb7bc7c819c9b1483fda9d2878f7))
+* pin lancedb to avoid breaking change 0.25.0 ([#276](https://github.com/typedef-ai/fenic/issues/276)) ([5e4e861](https://github.com/typedef-ai/fenic/commit/5e4e861731e91e948dbbec758272a377b5766366))
+* Semantic parse should only set higher temperature for google models ([#277](https://github.com/typedef-ai/fenic/issues/277)) ([8c71da3](https://github.com/typedef-ai/fenic/commit/8c71da3603b9c363b1fb0d1809f23dba4b07ecc7))
+
+
+### Documentation
+
+* clarify limitations of lit ([#262](https://github.com/typedef-ai/fenic/issues/262)) ([f2170a5](https://github.com/typedef-ai/fenic/commit/f2170a5d060686d372eca4ce245c229dc36ec0c3))
+* page for timestamps, timezones, and dates ([#258](https://github.com/typedef-ai/fenic/issues/258)) ([893e866](https://github.com/typedef-ai/fenic/commit/893e866c59e1c670be9029362e6d84a6e5094663))
+
 ## [0.5.0](https://github.com/typedef-ai/fenic/compare/v0.4.2...v0.5.0) (2025-10-06)
 
 

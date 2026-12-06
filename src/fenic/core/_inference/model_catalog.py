@@ -1,22 +1,40 @@
 import logging
 import threading
 from enum import Enum
-from typing import Callable, Dict, Literal, Optional, TypeAlias, Union
+from typing import Callable, Dict, Final, Literal, Optional, Set, TypeAlias, Union
 
-from fenic.core.error import InternalError
+from fenic.core.error import ConfigurationError, InternalError
 
 logger = logging.getLogger(__name__)
+
+# Type for supported thinking levels (Gemini 3+ models)
+ThinkingLevelType = Literal["high", "medium", "low", "minimal"]
+MediaResolutionType = Literal["low", "medium", "high"]
+AnthropicReasoningEffortType = Literal["low", "medium", "high", "xhigh", "max"]
+
+# Thinking level sets for Gemini 3.x models
+GEMINI_3X_PRO_THINKING_LEVELS: Final[Set[ThinkingLevelType]] = {"high", "medium", "low"}
+GEMINI_3X_FLASH_THINKING_LEVELS: Final[Set[ThinkingLevelType]] = {"high", "medium", "low", "minimal"}
+# Gemini 3.7 Flash does not support the minimal thinking level.
+GEMINI_3_7_FLASH_THINKING_LEVELS: Final[Set[ThinkingLevelType]] = {"high", "medium", "low"}
+# Gemini 3.8 Flash also rejects the minimal thinking level.
+GEMINI_3_8_FLASH_THINKING_LEVELS: Final[Set[ThinkingLevelType]] = {"high", "medium", "low"}
+ANTHROPIC_OPUS_4_7_PLUS_EFFORTS: Final[Set[AnthropicReasoningEffortType]] = {"low", "medium", "high", "xhigh", "max"}
+ANTHROPIC_4_6_EFFORTS: Final[Set[AnthropicReasoningEffortType]] = {"low", "medium", "high", "max"}
+ANTHROPIC_OPUS_4_5_EFFORTS: Final[Set[AnthropicReasoningEffortType]] = {"low", "medium", "high"}
 
 
 class ModelProvider(Enum):
     """Enum representing different model providers supported by the system."""
 
     OPENAI = "openai"
+    OPENAI_COMPATIBLE = "openai-compatible"
     ANTHROPIC = "anthropic"
     GOOGLE_DEVELOPER = "google-developer"
     GOOGLE_VERTEX = "google-vertex"
     COHERE = "cohere"
     OPENROUTER = "openrouter"
+    TYPESAFE = "typesafe"
 
 
 class TieredTokenCost:
@@ -47,9 +65,19 @@ class CompletionModelParameters:
         supports_profiles: Whether the model supports parameter profiles.
         supports_reasoning: Whether the model supports reasoning parameter.
         supports_minimal_reasoning: Whether the model supports minimal reasoning parameter. (Introduced with OpenAI gpt5 models)
+        supports_disabled_reasoning: Whether the model supports disabling reasoning.
+        supports_xhigh_reasoning: Whether the model supports xhigh reasoning effort.
+        supports_max_reasoning: Whether the model supports max reasoning effort.
+        default_reasoning_effort: Default reasoning effort when a profile does not specify one.
+        supported_reasoning_efforts: Set of provider-native reasoning efforts supported by the model.
+        supported_thinking_levels: Set of thinking levels supported by the model (Gemini 3+).
+            None means the model uses thinking_budget instead. Valid values: "high", "medium", "low", "minimal".
+        uses_adaptive_thinking: Whether the model uses Anthropic adaptive thinking rather than manual thinking budgets.
+        requires_adaptive_thinking: Whether Anthropic requires adaptive thinking for all requests.
         supports_custom_temperature: Whether the model supports custom temperature.
         supports_verbosity: Whether the model supports verbosity. (Introduced with OpenAI gpt5 models)
         supports_pdf_parsing: Whether fenic can use this model to parse PDFs.
+        supports_media_resolution: Whether the model supports media_resolution setting for PDF processing. (Google Gemini 3+)
     """
 
     def __init__(
@@ -62,14 +90,24 @@ class CompletionModelParameters:
         cached_input_token_write_cost: float = 0.0,
         cached_input_token_read_cost: float = 0.0,
         tiered_token_costs: Optional[Dict[int, TieredTokenCost]] = None,
+        tiered_token_costs_use_total_input: bool = False,
         supports_profiles=True,
         supports_reasoning=False,
         supports_minimal_reasoning=False,
-        supports_disabled_reasoning = True,
-        supports_custom_temperature = True,
+        supports_disabled_reasoning=True,
+        supports_xhigh_reasoning=False,
+        supports_max_reasoning=False,
+        default_reasoning_effort: Optional[str] = None,
+        supported_reasoning_efforts: Optional[Set[str]] = None,
+        supported_thinking_levels: Optional[Set[ThinkingLevelType]] = None,
+        uses_adaptive_thinking: bool = False,
+        requires_adaptive_thinking: bool = False,
+        supports_custom_temperature=True,
         supports_verbosity = False,
         supports_pdf_parsing = False,
+        supports_media_resolution = False,
         supported_parameters: Optional[set[str]] = None,
+        supports_judge: bool = False,
     ):
         self.input_token_cost = input_token_cost
         self.cached_input_token_read_cost = cached_input_token_read_cost
@@ -78,15 +116,25 @@ class CompletionModelParameters:
         self.context_window_length = context_window_length
         self.has_tiered_input_token_costs = tiered_token_costs is not None
         self.tiered_input_token_costs = tiered_token_costs
+        self.tiered_token_costs_use_total_input = tiered_token_costs_use_total_input
         self.max_output_tokens = max_output_tokens
         self.max_temperature = max_temperature
         self.supports_profiles = supports_profiles
         self.supports_reasoning = supports_reasoning
         self.supports_minimal_reasoning = supports_minimal_reasoning
         self.supports_disabled_reasoning = supports_disabled_reasoning
+        self.supports_xhigh_reasoning = supports_xhigh_reasoning
+        self.supports_max_reasoning = supports_max_reasoning
+        self.default_reasoning_effort = default_reasoning_effort
+        self.supported_reasoning_efforts = supported_reasoning_efforts
+        self.supported_thinking_levels = supported_thinking_levels
+        self.uses_adaptive_thinking = uses_adaptive_thinking
+        self.requires_adaptive_thinking = requires_adaptive_thinking
         self.supports_custom_temperature = supports_custom_temperature
         self.supports_verbosity = supports_verbosity
         self.supports_pdf_parsing = supports_pdf_parsing
+        self.supports_judge = supports_judge
+        self.supports_media_resolution = supports_media_resolution
         # Provider-specific supported request parameters (e.g., OpenRouter "supported_parameters")
         self.supported_parameters: set[str] = supported_parameters or set()
 
@@ -94,7 +142,7 @@ class CompletionModelParameters:
         repr = (
             f"CompletionModelParameters(input_token_cost=${self.input_token_cost}, output_token_cost=${self.output_token_cost}, context_window_length={self.context_window_length}, max_output_tokens={self.max_output_tokens}, "
             f"max_temperature={self.max_temperature}, cached_input_token_write_cost=${self.cached_input_token_write_cost}, cached_input_token_read_cost=${self.cached_input_token_read_cost}, tiered_input_token_costs={self.tiered_input_token_costs}, "
-            f"supports_profiles={self.supports_profiles}, supports_reasoning={self.supports_reasoning}, supports_minimal_reasoning={self.supports_minimal_reasoning}, supports_custom_temperature={self.supports_custom_temperature}, "
+            f"supports_profiles={self.supports_profiles}, supports_reasoning={self.supports_reasoning}, supports_minimal_reasoning={self.supports_minimal_reasoning}, supports_xhigh_reasoning={self.supports_xhigh_reasoning}, supports_max_reasoning={self.supports_max_reasoning}, supports_custom_temperature={self.supports_custom_temperature}, "
             f"supports_verbosity={self.supports_verbosity}, supported_parameters={self.supported_parameters})"
         )
         return repr
@@ -153,6 +201,24 @@ class EmbeddingModelParameters:
 CompletionModelCollection: TypeAlias = Dict[str, CompletionModelParameters]
 EmbeddingModelCollection: TypeAlias = Dict[str, EmbeddingModelParameters]
 OpenAILanguageModelName = Literal[
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.5-2026-04-23",
+    "gpt-5.4",
+    "gpt-5.4-2026-03-05",
+    "gpt-5.4-mini",
+    "gpt-5.4-mini-2026-03-17",
+    "gpt-5.4-nano",
+    "gpt-5.4-nano-2026-03-17",
+    "gpt-5.2",
+    "gpt-5.1",
+    "gpt-5.1-2025-11-13",
     "gpt-5",
     "gpt-5-2025-08-07",
     "gpt-5-mini",
@@ -174,7 +240,6 @@ OpenAILanguageModelName = Literal[
     "gpt-4-turbo",
     "gpt-4-turbo-2024-04-09",
     "gpt-4",
-    "gpt-4-0314",
     "gpt-4-0613",
     "o1",
     "o3",
@@ -187,39 +252,37 @@ OpenAIEmbeddingModelName = Literal[
 ]
 
 GoogleVertexEmbeddingModelName = Literal[
+    "gemini-embedding-2",
+    "gemini-embedding-2-preview",
     "gemini-embedding-001",
-    "gemini-embedding-exp-03-07",
     "text-multilingual-embedding-002",
     "text-embedding-005",
 ]
 
 GoogleDeveloperEmbeddingModelName = Literal[
+    "gemini-embedding-2",
+    "gemini-embedding-2-preview",
     "gemini-embedding-001",
-    "gemini-embedding-exp-03-07",
-    "text-embedding-004"
 ]
 
 AnthropicLanguageModelName = Literal[
-    "claude-3-7-sonnet-latest",
-    "claude-3-7-sonnet-20250219",
-    "claude-3-5-haiku-latest",
-    "claude-3-5-haiku-20241022",
-    "claude-sonnet-4-5-20250929",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5",
+    "claude-sonnet-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-opus-4-5-20251101",
     "claude-sonnet-4-5",
-    "claude-sonnet-4-20250514",
-    "claude-sonnet-4-0",
-    "claude-4-sonnet-20250514",
-    "claude-3-5-sonnet-latest",
-    "claude-3-5-sonnet-20241022",
-    "claude-3-5-sonnet-20240620",
-    "claude-opus-4-1",
-    "claude-opus-4-1-20250805",
-    "claude-opus-4-0",
-    "claude-opus-4-20250514",
-    "claude-4-opus-20250514",
-    "claude-3-opus-latest",
-    "claude-3-opus-20240229",
-    "claude-3-haiku-20240307",
+    "claude-sonnet-4-5-20250929",
+    "claude-haiku-5-5",
+    "claude-haiku-4-5",
+    "claude-haiku-4-5-20251001",
 ]
 
 CohereEmbeddingModelName = Literal[
@@ -230,16 +293,22 @@ CohereEmbeddingModelName = Literal[
     "embed-multilingual-light-v3.0",
 ]
 
+TypeSafeLanguageModelName = Literal["jev-1.13.0", "jev-latest", "jev-preview"]
+
 
 GoogleDeveloperLanguageModelName = Literal[
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-pro-preview-customtools",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash-lite",
-    "gemini-2.0-flash-lite-001",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-001",
-    "gemini-2.0-flash-exp",
 ]
 GoogleVertexLanguageModelName = GoogleDeveloperLanguageModelName
 
@@ -324,37 +393,268 @@ class ModelCatalog:
         self._initialize_google_gla_models()
         self._initialize_google_vertex_models()
         self._initialize_cohere_models()
+        self._initialize_typesafe_models()
+
+    def _initialize_typesafe_models(self):
+        """Initialize TypeSafe System One models in the catalog.
+
+        These models answer typed questions rather than generating text: the answer is one
+        value drawn from a set enumerated in the request. Output tokens are not billed, and
+        the request carries no temperature or reasoning controls.
+        """
+        self._add_model_to_catalog(
+            ModelProvider.TYPESAFE,
+            "jev-1.13.0",
+            CompletionModelParameters(
+                input_token_cost=0.042 / 1_000_000,  # $0.042 per 1M input tokens
+                output_token_cost=0.0,  # output tokens are not billed
+                # The published envelope is 64k per request, of which state plus the longest
+                # single question must fit in 32k (checked separately by the typed client).
+                context_window_length=64_000,
+                max_output_tokens=1_024,
+                supports_profiles=False,
+                supports_custom_temperature=False,
+                supports_judge=True,
+            ),
+            snapshots=["jev-latest", "jev-preview"],
+        )
 
     def _initialize_anthropic_models(self):
         """Initialize Anthropic models in the catalog."""
         self._add_model_to_catalog(
             ModelProvider.ANTHROPIC,
-            "claude-opus-4-1",
+            "claude-opus-5-5",
             CompletionModelParameters(
-                input_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
-                cached_input_token_write_cost=18.75 / 1_000_000,  # $18.75 per 1M tokens
-                cached_input_token_read_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
-                output_token_cost=75.00 / 1_000_000,  # $75 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=32_000,
-                supports_reasoning=True,
+                input_token_cost=4.00 / 1_000_000,
+                cached_input_token_write_cost=5.00 / 1_000_000,
+                cached_input_token_read_cost=0.20 / 1_000_000,
+                output_token_cost=20.00 / 1_000_000,
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                requires_adaptive_thinking=True,
+                supports_custom_temperature=False,
             ),
-            snapshots=["claude-opus-4-1-20250805"],
         )
 
         self._add_model_to_catalog(
             ModelProvider.ANTHROPIC,
-            "claude-opus-4-0",
+            "claude-fable-5-1",
             CompletionModelParameters(
-                input_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
-                cached_input_token_write_cost=18.75 / 1_000_000,  # $18.75 per 1M tokens
-                cached_input_token_read_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
-                output_token_cost=75.00 / 1_000_000,  # $75 per 1M tokens
+                input_token_cost=10.00 / 1_000_000,
+                cached_input_token_write_cost=12.50 / 1_000_000,
+                cached_input_token_read_cost=0.25 / 1_000_000,
+                output_token_cost=50.00 / 1_000_000,
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                requires_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        # Claude Sonnet 5.5 rejects disabled thinking, so Fenic always sends adaptive thinking.
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-sonnet-5-5",
+            CompletionModelParameters(
+                input_token_cost=2.00 / 1_000_000,
+                cached_input_token_write_cost=2.50 / 1_000_000,
+                cached_input_token_read_cost=0.10 / 1_000_000,
+                output_token_cost=10.00 / 1_000_000,
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                requires_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-opus-5",
+            CompletionModelParameters(
+                input_token_cost=5.00 / 1_000_000,  # $5 per 1M tokens
+                cached_input_token_write_cost=6.25 / 1_000_000,  # $6.25 per 1M tokens
+                cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                output_token_cost=25.00 / 1_000_000,  # $25 per 1M tokens
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-fable-5",
+            CompletionModelParameters(
+                input_token_cost=10.00 / 1_000_000,
+                cached_input_token_write_cost=12.50 / 1_000_000,
+                cached_input_token_read_cost=1.00 / 1_000_000,
+                output_token_cost=50.00 / 1_000_000,
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                requires_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-sonnet-5",
+            CompletionModelParameters(
+                input_token_cost=3.00 / 1_000_000,
+                cached_input_token_write_cost=3.75 / 1_000_000,
+                cached_input_token_read_cost=0.30 / 1_000_000,
+                output_token_cost=15.00 / 1_000_000,
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        # Claude Opus 4.8 and 4.7 use adaptive thinking rather than manual thinking budgets.
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-opus-4-8",
+            CompletionModelParameters(
+                input_token_cost=5.00 / 1_000_000,  # $5 per 1M tokens
+                cached_input_token_write_cost=6.25 / 1_000_000,  # $6.25 per 1M tokens
+                cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                output_token_cost=25.00 / 1_000_000,  # $25 per 1M tokens
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-opus-4-7",
+            CompletionModelParameters(
+                input_token_cost=5.00 / 1_000_000,  # $5 per 1M tokens
+                cached_input_token_write_cost=6.25 / 1_000_000,  # $6.25 per 1M tokens
+                cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                output_token_cost=25.00 / 1_000_000,  # $25 per 1M tokens
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                supports_custom_temperature=False,
+            ),
+        )
+
+        # Claude 4.6 models
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-opus-4-6",
+            CompletionModelParameters(
+                input_token_cost=5.00 / 1_000_000,  # $5 per 1M tokens
+                cached_input_token_write_cost=6.25 / 1_000_000,  # $6.25 per 1M tokens
+                cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                output_token_cost=25.00 / 1_000_000,  # $25 per 1M tokens
                 context_window_length=200_000,
-                max_output_tokens=32_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supported_reasoning_efforts=ANTHROPIC_4_6_EFFORTS,
+                uses_adaptive_thinking=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-sonnet-4-6",
+            CompletionModelParameters(
+                input_token_cost=3.00 / 1_000_000,  # $3 per 1M tokens
+                cached_input_token_write_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens
+                cached_input_token_read_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
+                output_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
+                context_window_length=200_000,
+                max_output_tokens=64_000,
+                supports_reasoning=True,
+                supported_reasoning_efforts=ANTHROPIC_4_6_EFFORTS,
+                uses_adaptive_thinking=True,
+            ),
+        )
+
+        # Claude 4.5 models
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-opus-4-5",
+            CompletionModelParameters(
+                input_token_cost=5.00 / 1_000_000,  # $5 per 1M tokens
+                cached_input_token_write_cost=6.25 / 1_000_000,  # $6.25 per 1M tokens
+                cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                output_token_cost=25.00 / 1_000_000,  # $25 per 1M tokens
+                context_window_length=200_000,
+                max_output_tokens=64_000,
+                supports_reasoning=True,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_5_EFFORTS,
+            ),
+            snapshots=["claude-opus-4-5-20251101"],
+        )
+
+        # Claude Haiku 5.5 accepts disabled thinking at high effort or below, so the
+        # default profile keeps thinking off like Haiku 4.5. Prompts over 100K tokens
+        # bill every token type at the long-context rate.
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-haiku-5-5",
+            CompletionModelParameters(
+                input_token_cost=0.10 / 1_000_000,
+                cached_input_token_write_cost=0.125 / 1_000_000,
+                cached_input_token_read_cost=0.01 / 1_000_000,
+                output_token_cost=0.50 / 1_000_000,
+                context_window_length=1_000_000,
+                max_output_tokens=128_000,
+                supports_reasoning=False,
+                supported_reasoning_efforts=ANTHROPIC_OPUS_4_7_PLUS_EFFORTS,
+                uses_adaptive_thinking=True,
+                supports_custom_temperature=False,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    100_000: TieredTokenCost(
+                        input_token_cost=0.50 / 1_000_000,
+                        cached_input_token_write_cost=0.625 / 1_000_000,
+                        cached_input_token_read_cost=0.05 / 1_000_000,
+                        output_token_cost=2.50 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.ANTHROPIC,
+            "claude-haiku-4-5",
+            CompletionModelParameters(
+                input_token_cost=1.00 / 1_000_000,  # $1 per 1M tokens
+                cached_input_token_write_cost=1.25 / 1_000_000,  # $1.25 per 1M tokens
+                cached_input_token_read_cost=0.10 / 1_000_000,  # $0.10 per 1M tokens
+                output_token_cost=5.00 / 1_000_000,  # $5 per 1M tokens
+                context_window_length=200_000,
+                max_output_tokens=64_000,
                 supports_reasoning=True,
             ),
-            snapshots=["claude-opus-4-20250514", "claude-4-opus-20250514"],
+            snapshots=["claude-haiku-4-5-20251001"],
         )
 
         self._add_model_to_catalog(
@@ -372,97 +672,219 @@ class ModelCatalog:
             snapshots=["claude-sonnet-4-5-20250929"],
         )
 
-        self._add_model_to_catalog(
-            ModelProvider.ANTHROPIC,
-            "claude-sonnet-4-0",
-            CompletionModelParameters(
-                input_token_cost=3.00 / 1_000_000,  # $3 per 1M tokens
-                cached_input_token_write_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens
-                cached_input_token_read_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
-                output_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=64_000,
-                supports_reasoning=True,
-            ),
-            snapshots=["claude-sonnet-4-20250514", "claude-4-sonnet-20250514"],
-        )
-
-        self._add_model_to_catalog(
-            ModelProvider.ANTHROPIC,
-            "claude-3-7-sonnet-latest",
-            CompletionModelParameters(
-                input_token_cost=3.0 / 1_000_000,  # $3 per 1M tokens
-                cached_input_token_write_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens
-                cached_input_token_read_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
-                output_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=128_000,
-                supports_reasoning=True,
-            ),
-            snapshots=["claude-3-7-sonnet-20250219"],
-        )
-
-        self._add_model_to_catalog(
-            ModelProvider.ANTHROPIC,
-            "claude-3-5-sonnet-latest",
-            CompletionModelParameters(
-                input_token_cost=3 / 1_000_000,  # $3 per 1M tokens
-                cached_input_token_write_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens
-                cached_input_token_read_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
-                output_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=8_192,
-                supports_profiles=False,
-            ),
-            snapshots=["claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20240620"],
-        )
-
-        self._add_model_to_catalog(
-            ModelProvider.ANTHROPIC,
-            "claude-3-5-haiku-latest",
-            CompletionModelParameters(
-                input_token_cost=0.80 / 1_000_000,  # $0.80 per 1M tokens
-                cached_input_token_write_cost=1.00 / 1_000_000,  # $1.00 per 1M tokens
-                cached_input_token_read_cost=0.08 / 1_000_000,  # $0.08 per 1M tokens
-                output_token_cost=4.00 / 1_000_000,  # $4 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=8_000,
-                supports_profiles=False,
-            ),
-            snapshots=["claude-3-5-haiku-20241022"],
-        )
-
-        self._add_model_to_catalog(
-            ModelProvider.ANTHROPIC,
-            "claude-3-opus-latest",
-            CompletionModelParameters(
-                input_token_cost=15.00 / 1_000_000,  # $15 per 1M tokens
-                cached_input_token_write_cost=18.75 / 1_000_000,  # $18.75 per 1M tokens
-                cached_input_token_read_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
-                output_token_cost=75.00 / 1_000_000,  # $75 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=4_096,
-                supports_profiles=False,
-            ),
-            snapshots=["claude-3-opus-20240229"],
-        )
-
-        self._add_model_to_catalog(
-            ModelProvider.ANTHROPIC,
-            "claude-3-haiku-20240307",
-            CompletionModelParameters(
-                input_token_cost=0.25 / 1_000_000,  # $0.25 per 1M tokens
-                cached_input_token_write_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
-                cached_input_token_read_cost=0.03 / 1_000_000,  # $0.03 per 1M tokens
-                output_token_cost=1.25 / 1_000_000,  # $1.25 per 1M tokens
-                context_window_length=200_000,
-                max_output_tokens=4_096,
-                supports_profiles=False,
-            ),
-        )
-
     def _initialize_openai_models(self):
         """Initialize OpenAI models in the catalog."""
+        # https://developers.openai.com/api/docs/models/gpt-6.1-sol (2026-10-05)
+        # Structured outputs use Chat Completions; tool calling requires Responses.
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-6.1-sol",
+            CompletionModelParameters(
+                input_token_cost=2.00 / 1_000_000,
+                cached_input_token_write_cost=2.50 / 1_000_000,
+                cached_input_token_read_cost=0.10 / 1_000_000,
+                output_token_cost=10.00 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=False,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                default_reasoning_effort="medium",
+                supports_custom_temperature=False,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=4.00 / 1_000_000,
+                        cached_input_token_read_cost=0.20 / 1_000_000,
+                        cached_input_token_write_cost=5.00 / 1_000_000,
+                        output_token_cost=15.00 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-6-sol",
+            CompletionModelParameters(
+                input_token_cost=2.00 / 1_000_000,
+                cached_input_token_write_cost=2.50 / 1_000_000,
+                cached_input_token_read_cost=0.20 / 1_000_000,
+                output_token_cost=10.00 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                default_reasoning_effort="medium",
+                supports_custom_temperature=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=4.00 / 1_000_000,
+                        cached_input_token_read_cost=0.40 / 1_000_000,
+                        cached_input_token_write_cost=5.00 / 1_000_000,
+                        output_token_cost=15.00 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-6-luna",
+            CompletionModelParameters(
+                input_token_cost=0.10 / 1_000_000,
+                cached_input_token_write_cost=0.125 / 1_000_000,
+                cached_input_token_read_cost=0.01 / 1_000_000,
+                output_token_cost=0.50 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                default_reasoning_effort="medium",
+                supports_custom_temperature=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=0.20 / 1_000_000,
+                        cached_input_token_read_cost=0.02 / 1_000_000,
+                        cached_input_token_write_cost=0.25 / 1_000_000,
+                        output_token_cost=0.75 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-6-astra",
+            CompletionModelParameters(
+                input_token_cost=10.00 / 1_000_000,
+                cached_input_token_write_cost=12.50 / 1_000_000,
+                cached_input_token_read_cost=1.00 / 1_000_000,
+                output_token_cost=50.00 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=False,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                supports_custom_temperature=False,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=20.00 / 1_000_000,
+                        cached_input_token_read_cost=2.00 / 1_000_000,
+                        cached_input_token_write_cost=25.00 / 1_000_000,
+                        output_token_cost=75.00 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.6-sol",
+            CompletionModelParameters(
+                input_token_cost=4.00 / 1_000_000,
+                cached_input_token_write_cost=5.00 / 1_000_000,
+                cached_input_token_read_cost=0.40 / 1_000_000,
+                output_token_cost=20.00 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=8.00 / 1_000_000,
+                        cached_input_token_read_cost=0.80 / 1_000_000,
+                        cached_input_token_write_cost=10.00 / 1_000_000,
+                        output_token_cost=30.00 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.6-terra",
+            CompletionModelParameters(
+                input_token_cost=2.00 / 1_000_000,
+                cached_input_token_write_cost=2.50 / 1_000_000,
+                cached_input_token_read_cost=0.20 / 1_000_000,
+                output_token_cost=12.00 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=4.00 / 1_000_000,
+                        cached_input_token_read_cost=0.40 / 1_000_000,
+                        cached_input_token_write_cost=5.00 / 1_000_000,
+                        output_token_cost=18.00 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.6-luna",
+            CompletionModelParameters(
+                input_token_cost=0.20 / 1_000_000,
+                cached_input_token_write_cost=0.25 / 1_000_000,
+                cached_input_token_read_cost=0.02 / 1_000_000,
+                output_token_cost=1.20 / 1_000_000,
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_max_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=0.40 / 1_000_000,
+                        cached_input_token_read_cost=0.04 / 1_000_000,
+                        cached_input_token_write_cost=0.50 / 1_000_000,
+                        output_token_cost=1.80 / 1_000_000,
+                    )
+                },
+            ),
+        )
+
         self._add_model_to_catalog(
             ModelProvider.OPENAI,
             "gpt-4",
@@ -475,7 +897,7 @@ class ModelCatalog:
                 max_temperature=2,
                 supports_profiles=False,
             ),
-            snapshots=["gpt-4-0314", "gpt-4-0613"],
+            snapshots=["gpt-4-0613"],
         )
 
         self._add_model_to_catalog(
@@ -643,6 +1065,7 @@ class ModelCatalog:
                 max_output_tokens=128_000,
                 supports_reasoning=True,
                 supports_minimal_reasoning=True,
+                supports_disabled_reasoning=False,
                 supports_custom_temperature=False,
                 supports_verbosity=True,
                 supports_pdf_parsing=True,
@@ -661,6 +1084,7 @@ class ModelCatalog:
                 max_output_tokens=128_000,
                 supports_reasoning=True,
                 supports_minimal_reasoning=True,
+                supports_disabled_reasoning=False,
                 supports_custom_temperature=False,
                 supports_verbosity=True,
                 supports_pdf_parsing=True,
@@ -679,11 +1103,152 @@ class ModelCatalog:
                 max_output_tokens=128_000,
                 supports_reasoning=True,
                 supports_minimal_reasoning=True,
+                supports_disabled_reasoning=False,
                 supports_verbosity=True,
                 supports_custom_temperature=False,
                 supports_pdf_parsing=True,
             ),
             snapshots=["gpt-5-nano-2025-08-07"],
+        )
+
+        # GPT-5.1 models - support 'none' reasoning effort (disabled reasoning), default to 'none'
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.1",
+            CompletionModelParameters(
+                input_token_cost=1.25 / 1_000_000,  # $1.25 per 1M tokens
+                cached_input_token_read_cost=0.125 / 1_000_000,  # $0.125 per 1M tokens
+                output_token_cost=10.00 / 1_000_000,  # $10.00 per 1M tokens
+                context_window_length=400_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_custom_temperature=True,  # Supports temperature when reasoning_effort='none'
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+            ),
+            snapshots=["gpt-5.1-2025-11-13"],
+        )
+
+        # GPT-5.2 - support 'none' reasoning effort (disabled reasoning, default)
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.2",
+            CompletionModelParameters(
+                input_token_cost=1.75 / 1_000_000,  # $1.75 per 1M tokens
+                cached_input_token_read_cost=0.175 / 1_000_000,  # $0.175 per 1M tokens
+                output_token_cost=14.00 / 1_000_000,  # $14.00 per 1M tokens
+                context_window_length=400_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+            ),
+        )
+
+        # GPT-5.5 - newest frontier model for complex professional work
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.5",
+            CompletionModelParameters(
+                input_token_cost=5.00 / 1_000_000,  # $5.00 per 1M tokens
+                cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                output_token_cost=30.00 / 1_000_000,  # $30.00 per 1M tokens
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                default_reasoning_effort="medium",
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=10.00 / 1_000_000,  # $10.00 per 1M tokens
+                        cached_input_token_read_cost=1.00 / 1_000_000,  # $1.00 per 1M tokens
+                        output_token_cost=45.00 / 1_000_000,  # $45.00 per 1M tokens
+                    )
+                },
+            ),
+            snapshots=["gpt-5.5-2026-04-23"],
+        )
+
+        # GPT-5.4 - frontier model for complex professional work
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.4",
+            CompletionModelParameters(
+                input_token_cost=2.50 / 1_000_000,  # $2.50 per 1M tokens
+                cached_input_token_read_cost=0.25 / 1_000_000,  # $0.25 per 1M tokens
+                output_token_cost=15.00 / 1_000_000,  # $15.00 per 1M tokens
+                context_window_length=1_050_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+                tiered_token_costs_use_total_input=True,
+                tiered_token_costs={
+                    272_000: TieredTokenCost(
+                        input_token_cost=5.00 / 1_000_000,  # $5.00 per 1M tokens
+                        cached_input_token_read_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                        output_token_cost=22.50 / 1_000_000,  # $22.50 per 1M tokens
+                    )
+                },
+            ),
+            snapshots=["gpt-5.4-2026-03-05"],
+        )
+
+        # GPT-5.4 Mini - optimized for high-volume workloads
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.4-mini",
+            CompletionModelParameters(
+                input_token_cost=0.75 / 1_000_000,  # $0.75 per 1M tokens
+                cached_input_token_read_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens
+                output_token_cost=4.50 / 1_000_000,  # $4.50 per 1M tokens
+                context_window_length=400_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+            ),
+            snapshots=["gpt-5.4-mini-2026-03-17"],
+        )
+
+        # GPT-5.4 Nano - optimized for speed and cost
+        self._add_model_to_catalog(
+            ModelProvider.OPENAI,
+            "gpt-5.4-nano",
+            CompletionModelParameters(
+                input_token_cost=0.20 / 1_000_000,  # $0.20 per 1M tokens
+                cached_input_token_read_cost=0.02 / 1_000_000,  # $0.02 per 1M tokens
+                output_token_cost=1.25 / 1_000_000,  # $1.25 per 1M tokens
+                context_window_length=400_000,
+                max_output_tokens=128_000,
+                supports_reasoning=True,
+                supports_minimal_reasoning=False,
+                supports_disabled_reasoning=True,
+                supports_xhigh_reasoning=True,
+                supports_custom_temperature=True,
+                supports_verbosity=True,
+                supports_pdf_parsing=True,
+            ),
+            snapshots=["gpt-5.4-nano-2026-03-17"],
         )
 
         # OpenAI Embedding Models
@@ -709,6 +1274,167 @@ class ModelCatalog:
 
     def _initialize_google_vertex_models(self):
         """Initialize the Google Vertex Models."""
+        # https://ai.google.dev/gemini-api/docs/pricing (2026-10-05)
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.8-flash",
+            CompletionModelParameters(
+                input_token_cost=0.75
+                / 1_000_000,  # $0.75 per 1M tokens through December 31, 2026; $1.50 starting January 1, 2027
+                cached_input_token_read_cost=0.075
+                / 1_000_000,  # $0.075 per 1M tokens through December 31, 2026; $0.15 starting January 1, 2027
+                output_token_cost=3.75
+                / 1_000_000,  # $3.75 per 1M tokens through December 31, 2026; $7.50 starting January 1, 2027
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3_8_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.7-flash",
+            CompletionModelParameters(
+                input_token_cost=0.75 / 1_000_000,  # $0.75 per 1M tokens through December 31, 2026
+                cached_input_token_read_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens through December 31, 2026
+                output_token_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens through December 31, 2026
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3_7_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.6-flash",
+            CompletionModelParameters(
+                input_token_cost=0.75 / 1_000_000,  # $0.75 per 1M tokens through December 31, 2026; $1.50 starting January 1, 2027
+                cached_input_token_read_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens through December 31, 2026; $0.15 starting January 1, 2027
+                output_token_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens through December 31, 2026; $7.50 starting January 1, 2027
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.5-flash-lite",
+            CompletionModelParameters(
+                input_token_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
+                cached_input_token_read_cost=0.03 / 1_000_000,  # $0.03 per 1M tokens
+                output_token_cost=2.50 / 1_000_000,  # $2.50 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.5-flash",
+            CompletionModelParameters(
+                input_token_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
+                cached_input_token_read_cost=0.15 / 1_000_000,  # $0.15 per 1M tokens
+                output_token_cost=9.00 / 1_000_000,  # $9.00 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.1-pro-preview",
+            CompletionModelParameters(
+                input_token_cost=2.00 / 1_000_000,  # $2.00 per 1M tokens
+                cached_input_token_read_cost=0.20 / 1_000_000,  # $0.20 per 1M tokens
+                output_token_cost=12.00 / 1_000_000,  # $12.00 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_PRO_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+                tiered_token_costs={
+                    200_000: TieredTokenCost(
+                        input_token_cost=4.00 / 1_000_000,  # $4.00 per 1M tokens
+                        cached_input_token_read_cost=0.40 / 1_000_000,  # $0.40 per 1M tokens
+                        output_token_cost=18.00 / 1_000_000,  # $18.00 per 1M tokens
+                    )
+                },
+                tiered_token_costs_use_total_input=True,
+            ),
+            snapshots=["gemini-3.1-pro-preview-customtools"],
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3.1-flash-lite",
+            CompletionModelParameters(
+                input_token_cost=0.25 / 1_000_000,  # $0.25 per 1M tokens
+                cached_input_token_read_cost=0.025 / 1_000_000,  # $0.025 per 1M tokens
+                output_token_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_VERTEX,
+            "gemini-3-flash-preview",
+            CompletionModelParameters(
+                input_token_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                cached_input_token_read_cost=0.05 / 1_000_000,  # $0.05 per 1M tokens
+                output_token_cost=3.00 / 1_000_000,  # $3.00 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_VERTEX,
             "gemini-2.5-pro",
@@ -730,9 +1456,9 @@ class ModelCatalog:
                         output_token_cost=15 / 1_000_000,  # $15.00 per 1M tokens
                     )
                 },
+                tiered_token_costs_use_total_input=True,
                 supports_pdf_parsing=True,
             ),
-            snapshots=["gemini-2.5-pro-preview-06-05"],
         )
 
         self._add_model_to_catalog(
@@ -766,35 +1492,26 @@ class ModelCatalog:
 
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_VERTEX,
-            "gemini-2.0-flash-lite",
-            CompletionModelParameters(
-                input_token_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens
-                output_token_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
-                context_window_length=1_048_576,
-                max_output_tokens=8_192,
-                max_temperature=2.0,
-                supports_profiles=False,
-                supports_pdf_parsing=True,
+            "gemini-embedding-2",
+            EmbeddingModelParameters(
+                input_token_cost=0.20 / 1_000_000,  # $0.20 per 1M text tokens
+                allowed_output_dimensions=[128, 256, 512, 768, 1536, 3072],
+                max_input_size=8192,
+                default_dimensionality=3072,
             ),
-            snapshots=["gemini-2.0-flash-lite-001"],
         )
 
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_VERTEX,
-            "gemini-2.0-flash",
-            CompletionModelParameters(
-                input_token_cost=0.15 / 1_000_000,  # $0.15 per 1M tokens
-                cached_input_token_read_cost=0.0375
-                / 1_000_000,  # $0.0375 per 1M tokens
-                output_token_cost=0.60 / 1_000_000,  # $0.60 per 1M tokens
-                context_window_length=1_048_576,
-                max_output_tokens=8_192,
-                max_temperature=2.0,
-                supports_profiles=False,
-                supports_pdf_parsing=True,
+            "gemini-embedding-2-preview",
+            EmbeddingModelParameters(
+                input_token_cost=0.20 / 1_000_000,  # $0.20 per 1M tokens
+                allowed_output_dimensions=[768, 1536, 3072],
+                max_input_size=8192,
+                default_dimensionality=3072,
             ),
-            snapshots=["gemini-2.0-flash-001", "gemini-2.0-flash-exp"],
         )
+
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_VERTEX,
             "gemini-embedding-001",
@@ -804,7 +1521,6 @@ class ModelCatalog:
                 max_input_size=2048,
                 default_dimensionality=3072,
             ),
-            snapshots=["gemini-embedding-exp-03-07"],
         )
 
         self._add_model_to_catalog(
@@ -833,6 +1549,167 @@ class ModelCatalog:
     def _initialize_google_gla_models(self):
         """Initialize Google models in the catalog."""
         # Google GLA Models (same models, possibly different pricing)
+        # https://ai.google.dev/gemini-api/docs/pricing (2026-10-05)
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.8-flash",
+            CompletionModelParameters(
+                input_token_cost=0.75
+                / 1_000_000,  # $0.75 per 1M tokens through December 31, 2026; $1.50 starting January 1, 2027
+                cached_input_token_read_cost=0.075
+                / 1_000_000,  # $0.075 per 1M tokens through December 31, 2026; $0.15 starting January 1, 2027
+                output_token_cost=3.75
+                / 1_000_000,  # $3.75 per 1M tokens through December 31, 2026; $7.50 starting January 1, 2027
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3_8_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.7-flash",
+            CompletionModelParameters(
+                input_token_cost=0.75 / 1_000_000,  # $0.75 per 1M tokens through December 31, 2026; $1.50 starting January 1, 2027
+                cached_input_token_read_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens through December 31, 2026; $0.15 starting January 1, 2027
+                output_token_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens through December 31, 2026; $7.50 starting January 1, 2027
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3_7_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.6-flash",
+            CompletionModelParameters(
+                input_token_cost=0.75 / 1_000_000,  # $0.75 per 1M tokens through December 31, 2026; $1.50 starting January 1, 2027
+                cached_input_token_read_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens through December 31, 2026; $0.15 starting January 1, 2027
+                output_token_cost=3.75 / 1_000_000,  # $3.75 per 1M tokens through December 31, 2026; $7.50 starting January 1, 2027
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.5-flash-lite",
+            CompletionModelParameters(
+                input_token_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
+                cached_input_token_read_cost=0.03 / 1_000_000,  # $0.03 per 1M tokens
+                output_token_cost=2.50 / 1_000_000,  # $2.50 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_custom_temperature=False,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.5-flash",
+            CompletionModelParameters(
+                input_token_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
+                cached_input_token_read_cost=0.15 / 1_000_000,  # $0.15 per 1M tokens
+                output_token_cost=9.00 / 1_000_000,  # $9.00 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.1-pro-preview",
+            CompletionModelParameters(
+                input_token_cost=2.00 / 1_000_000,  # $2.00 per 1M tokens
+                cached_input_token_read_cost=0.20 / 1_000_000,  # $0.20 per 1M tokens
+                output_token_cost=12.00 / 1_000_000,  # $12.00 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_PRO_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+                tiered_token_costs={
+                    200_000: TieredTokenCost(
+                        input_token_cost=4.00 / 1_000_000,  # $4.00 per 1M tokens
+                        cached_input_token_read_cost=0.40 / 1_000_000,  # $0.40 per 1M tokens
+                        output_token_cost=18.00 / 1_000_000,  # $18.00 per 1M tokens
+                    )
+                },
+                tiered_token_costs_use_total_input=True,
+            ),
+            snapshots=["gemini-3.1-pro-preview-customtools"],
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3.1-flash-lite",
+            CompletionModelParameters(
+                input_token_cost=0.25 / 1_000_000,  # $0.25 per 1M tokens
+                cached_input_token_read_cost=0.025 / 1_000_000,  # $0.025 per 1M tokens
+                output_token_cost=1.50 / 1_000_000,  # $1.50 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
+        self._add_model_to_catalog(
+            ModelProvider.GOOGLE_DEVELOPER,
+            "gemini-3-flash-preview",
+            CompletionModelParameters(
+                input_token_cost=0.50 / 1_000_000,  # $0.50 per 1M tokens
+                cached_input_token_read_cost=0.05 / 1_000_000,  # $0.05 per 1M tokens
+                output_token_cost=3.00 / 1_000_000,  # $3.00 per 1M tokens
+                context_window_length=1_048_576,
+                max_output_tokens=65_536,
+                max_temperature=2.0,
+                supports_reasoning=True,
+                supports_disabled_reasoning=False,
+                supported_thinking_levels=GEMINI_3X_FLASH_THINKING_LEVELS,
+                supports_pdf_parsing=True,
+                supports_media_resolution=True,
+            ),
+        )
+
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_DEVELOPER,
             "gemini-2.5-pro",
@@ -854,9 +1731,9 @@ class ModelCatalog:
                         output_token_cost=15 / 1_000_000,  # $15.00 per 1M tokens
                     )
                 },
+                tiered_token_costs_use_total_input=True,
                 supports_pdf_parsing=True,
             ),
-            snapshots=["gemini-2.5-pro-preview-06-05"],
         )
 
         self._add_model_to_catalog(
@@ -890,32 +1767,24 @@ class ModelCatalog:
 
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_DEVELOPER,
-            "gemini-2.0-flash-lite",
-            CompletionModelParameters(
-                input_token_cost=0.075 / 1_000_000,  # $0.075 per 1M tokens
-                output_token_cost=0.30 / 1_000_000,  # $0.30 per 1M tokens
-                context_window_length=1_048_576,
-                max_output_tokens=8_192,
-                max_temperature=2.0,
-                supports_pdf_parsing=True,
+            "gemini-embedding-2",
+            EmbeddingModelParameters(
+                input_token_cost=0.20 / 1_000_000,  # $0.20 per 1M text tokens
+                allowed_output_dimensions=[128, 256, 512, 768, 1536, 3072],
+                max_input_size=8192,
+                default_dimensionality=3072,
             ),
-            snapshots=["gemini-2.0-flash-lite-001"],
         )
 
         self._add_model_to_catalog(
             ModelProvider.GOOGLE_DEVELOPER,
-            "gemini-2.0-flash",
-            CompletionModelParameters(
-                input_token_cost=0.10 / 1_000_000,  # $0.10 per 1M tokens
-                cached_input_token_read_cost=0.0375
-                / 1_000_000,  # $0.0375 per 1M tokens
-                output_token_cost=0.40 / 1_000_000,  # $0.40 per 1M tokens
-                context_window_length=1_048_576,
-                max_output_tokens=8_192,
-                max_temperature=2.0,
-                supports_pdf_parsing=True,
+            "gemini-embedding-2-preview",
+            EmbeddingModelParameters(
+                input_token_cost=0.20 / 1_000_000,  # $0.20 per 1M tokens
+                allowed_output_dimensions=[768, 1536, 3072],
+                max_input_size=8192,
+                default_dimensionality=3072,
             ),
-            snapshots=["gemini-2.0-flash-001", "gemini-2.0-flash-exp"],
         )
 
         self._add_model_to_catalog(
@@ -926,17 +1795,6 @@ class ModelCatalog:
                 allowed_output_dimensions=[768, 1536, 3072],
                 max_input_size=2048,
                 default_dimensionality=3072,
-            ),
-            snapshots=["gemini-embedding-exp-03-07"],
-        )
-
-        self._add_model_to_catalog(
-            ModelProvider.GOOGLE_DEVELOPER,
-            "text-embedding-004",
-            EmbeddingModelParameters(
-                input_token_cost=0.15 / 1_000_000,  # $0.15 per 1M tokens
-                allowed_output_dimensions=768,
-                max_input_size=2048,
             ),
         )
 
@@ -1121,20 +1979,31 @@ class ModelCatalog:
             raise ValueError(self.generate_unsupported_completion_model_error_message(model_provider, model_name))
         input_token_cost = model_parameters.input_token_cost
         cached_input_tokens_read_cost = model_parameters.cached_input_token_read_cost
+        cached_input_tokens_write_cost = model_parameters.cached_input_token_write_cost
         output_token_cost = model_parameters.output_token_cost
         if model_parameters.has_tiered_input_token_costs:
+            tier_input_tokens = uncached_input_tokens
+            if model_parameters.tiered_token_costs_use_total_input:
+                tier_input_tokens += (
+                    cached_input_tokens_read + cached_input_tokens_written
+                )
             for tier_threshold in sorted(model_parameters.tiered_input_token_costs.keys()):
-                if uncached_input_tokens >= tier_threshold:
+                tier_matches = (
+                    tier_input_tokens > tier_threshold
+                    if model_parameters.tiered_token_costs_use_total_input
+                    else tier_input_tokens >= tier_threshold
+                )
+                if tier_matches:
                     tier_costs = model_parameters.tiered_input_token_costs[tier_threshold]
                     input_token_cost = tier_costs.input_token_cost
                     cached_input_tokens_read_cost = tier_costs.cached_input_token_read_cost
+                    cached_input_tokens_write_cost = tier_costs.cached_input_token_write_cost
                     output_token_cost = tier_costs.output_token_cost
                     break
         return (
             uncached_input_tokens * input_token_cost
             + cached_input_tokens_read * cached_input_tokens_read_cost
-            + cached_input_tokens_written
-            * model_parameters.cached_input_token_write_cost
+            + cached_input_tokens_written * cached_input_tokens_write_cost
             + output_tokens * output_token_cost
         )
 
@@ -1188,6 +2057,31 @@ class ModelCatalog:
         self.provider_model_collections[model_provider] = provider_model_collection
 
     # Public API for providers to add models and register dynamic loaders
+    def register_openai_compatible_model(
+        self,
+        name: str,
+        parameters: Union[CompletionModelParameters, EmbeddingModelParameters],
+    ) -> None:
+        """Register declared parameters, rejecting conflicting redeclarations."""
+        with self._loader_mutex:
+            collection = self.provider_model_collections[
+                ModelProvider.OPENAI_COMPATIBLE
+            ]
+            models = (
+                collection.embedding_models
+                if isinstance(parameters, EmbeddingModelParameters)
+                else collection.completion_models
+            )
+            existing = models.get(name)
+            if existing is not None:
+                if vars(existing) != vars(parameters):
+                    raise ConfigurationError(
+                        f"Conflicting parameters for openai-compatible model '{name}'. "
+                        "Use a different model name or identical parameters."
+                    )
+                return
+            collection.add_model(name, parameters)
+
     def add_model(
         self,
         model_provider: ModelProvider,

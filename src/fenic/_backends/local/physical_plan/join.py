@@ -7,7 +7,6 @@ import polars as pl
 
 from fenic._backends.local.lineage import OperatorLineage
 from fenic._backends.local.semantic_operators import Join as SemanticJoin
-from fenic._backends.local.semantic_operators import SimJoin as SemanticSimJoin
 from fenic._backends.local.semantic_operators.sim_join import (
     DISTANCE_COL_NAME,
     LEFT_ON_COL_NAME,
@@ -125,11 +124,13 @@ class SemanticJoinExec(PhysicalPlan):
         model_alias: Optional[ResolvedModelAlias] = None,
         temperature = 0.0,
         examples: Optional[JoinExampleCollection] = None,
+        request_timeout: Optional[float] = None,
     ):
         super().__init__(
             [left, right], cache_info=cache_info, session_state=session_state
         )
         self.examples = examples
+        self.request_timeout = request_timeout
         self.jinja_template = jinja_template
         self.strict = strict
         self.left_on = left_on
@@ -160,6 +161,7 @@ class SemanticJoinExec(PhysicalPlan):
             examples=self.examples,
             temperature=self.temperature,
             model_alias=self.model_alias,
+            request_timeout=self.request_timeout,
         ).execute()
 
         # Restore original column names or drop temporary columns
@@ -188,6 +190,7 @@ class SemanticJoinExec(PhysicalPlan):
             model_alias=self.model_alias,
             temperature=self.temperature,
             examples=self.examples,
+            request_timeout=self.request_timeout,
         )
 
     def build_node_lineage(
@@ -259,20 +262,34 @@ class SemanticSimilarityJoinExec(PhysicalPlan):
         )
 
         # TODO(rohitrastogi): Avoid regenerating embeddings if semantic index already exists
-        result = SemanticSimJoin(left_df, right_df, self.k, self.similarity_metric).execute()
+        from fenic._backends.local.semantic_operators.sim_join import (
+            SimJoin as SemanticSimJoin,
+        )
+
+        result = SemanticSimJoin(
+            left_df,
+            right_df,
+            self.k,
+            self.similarity_metric,
+            include_left_on=maybe_left_name is not None,
+            include_right_on=maybe_right_name is not None,
+        ).execute()
 
         if self.similarity_score_column:
             result = result.rename({DISTANCE_COL_NAME: self.similarity_score_column})
         else:
             result = result.drop(DISTANCE_COL_NAME)
 
-        # Restore original column names or drop temporary columns
-        result = restore_column_after_join(
-            result, maybe_left_name, LEFT_ON_COL_NAME
-        )
-        result = restore_column_after_join(
-            result, maybe_right_name, RIGHT_ON_COL_NAME
-        )
+        # Restore original column names. Derived temporary join columns are not
+        # materialized by SemanticSimJoin, so there is nothing to drop for them.
+        if maybe_left_name is not None:
+            result = restore_column_after_join(
+                result, maybe_left_name, LEFT_ON_COL_NAME
+            )
+        if maybe_right_name is not None:
+            result = restore_column_after_join(
+                result, maybe_right_name, RIGHT_ON_COL_NAME
+            )
 
         return result
 

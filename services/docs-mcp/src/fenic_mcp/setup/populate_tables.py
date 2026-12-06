@@ -1,45 +1,46 @@
 #!/usr/bin/env python
 """Populate the documentation tables required for the MCP server.
 
-This script creates three tables: api_df, hierarchy_df, and fenic_summary.
+This script creates the API, hierarchy, summary, serving context, and release
+provenance tables.
 """
 
 import logging
 import os
 import textwrap
+from importlib.metadata import version as package_version
 from typing import Any, Dict, List
 
 import griffe
 
 import fenic as fc
 from fenic.api.dataframe import DataFrame
+from fenic_mcp.server.native import register_docs_tools
+from fenic_mcp.server.utils.session import log_fenic_version
+from fenic_mcp.server.utils.tree_operations import build_tree, tree_to_string
 
-fc.logging.configure_logging()
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
 
 
 def _setup_session(work_dir: str) -> fc.Session:
-    """Setup Fenic session with proper configuration."""
+    # Use the same directory setup as the MCP server
     logger.info("Setting up session...")
-    os.makedirs(work_dir, exist_ok=True)
     os.chdir(work_dir)
-    logger.info(f"Working directory: {work_dir}")
-    
-    # Configure fenic session
+    # Configure fenic session (same as MCP server)
     config = fc.SessionConfig(
         app_name="docs",
         semantic=fc.SemanticConfig(
+            llm_response_cache=fc.LLMResponseCacheConfig(ttl="30d"),
             language_models={
-                "flash": fc.GoogleDeveloperLanguageModel(
-                    api_key=os.environ.get("GEMINI_API_KEY"),
-                    model_name="gemini-2.0-flash-exp",
+                "mini": fc.OpenAILanguageModel(
+                    model_name="gpt-5.4-mini",
                     rpm=2000,
-                    tpm=4_000_000,
+                    tpm=10_000_000,
                 ),
             },
-            default_language_model="flash",
-        ) if os.environ.get("GEMINI_API_KEY") else None,
+            default_language_model="mini",
+        ),
     )
 
     session = fc.Session.get_or_create(config)
@@ -75,10 +76,6 @@ def _extract_api_elements(
             "line_end": module.endlineno,
             "annotation": None,
             "returns": None,
-            "parameters": None,
-            "parent_class": None,
-            "value": None,
-            "bases": None,
         }
     )
 
@@ -99,10 +96,6 @@ def _extract_api_elements(
                     "line_end": member.endlineno,
                     "annotation": None,
                     "returns": None,
-                    "parameters": None,
-                    "parent_class": None,
-                    "filepath": str(member.filepath) if member.filepath else None,
-                    "value": None,
                 }
             )
             for func in member.members.values():
@@ -123,9 +116,6 @@ def _extract_api_elements(
                             "line_start": func.lineno,
                             "line_end": func.endlineno,
                             "annotation": None,
-                            "filepath": str(func.filepath) if func.filepath else None,
-                            "value": None,
-                            "bases": None,
                         }
                     )
         elif isinstance(member, griffe.Function):
@@ -142,10 +132,6 @@ def _extract_api_elements(
                     "line_start": member.lineno,
                     "line_end": member.endlineno,
                     "annotation": None,
-                    "filepath": str(member.filepath) if member.filepath else None,
-                    "parent_class": None,
-                    "value": None,
-                    "bases": None,
                 }
             )
         elif isinstance(member, griffe.Attribute):
@@ -162,64 +148,55 @@ def _extract_api_elements(
                     "line_start": member.lineno,
                     "line_end": member.endlineno,
                     "returns": None,
-                    "filepath": str(member.filepath) if member.filepath else None,
-                    "parameters": None,
-                    "parent_class": None,
-                    "bases": None,
                 }
             )
 
     return elements
 
 
-def _populate_api_df(session: fc.Session, fenic_api: griffe.Module) -> DataFrame:
-    """Populate the api_df table with enhanced summaries."""
+def _populate_api_df(
+    session: fc.Session, fenic_api: griffe.Module
+) -> DataFrame:
+    """Populate the api_df table."""
     logger.info("Extracting API elements...")
     # Extract all API elements
     api_elements = _extract_api_elements(fenic_api)
     logger.info(f"Extracted {len(api_elements)} API elements")
-    
-    # Define comprehensive summary template
     summarization_template = textwrap.dedent(
         """\
-        Type: {{type}}
-        Member Name: {{name}}
-        Qualified Name: {{qualified_name}}
-        Docstring: {{docstring}}
-        Value: {{value}}
-        Annotation: {{annotation}}
-        is Public? : {{is_public}}
-        is Private? : {{is_private}}
-        Parameters: {{parameters}}
-        Returns: {{returns}}
-        Parent Class: {{parent_class}}
-        """
+                                Type: {{type}}
+                                Member Name: {{name}}
+                                Qualified Name: {{qualified_name}}
+                                Docstring: {{docstring}}
+                                Value: {{value}}
+                                Annotation: {{annotation}}
+                                is Public? : {{is_public}}
+                                is Private? : {{is_private}}
+                                Parameters: {{parameters}}
+                                Returns: {{returns}}
+                                Parent Class: {{parent_class}}
+                                """
     )
-    
-    # Create api_df DataFrame with enhanced summary
+    # Create api_df DataFrame
     api_df = session.create_dataframe(api_elements)
-    api_df = (
-        api_df.with_column(
-            "api_element_summary",
-            fc.text.jinja(
-                summarization_template,
-                strict=False,
-                type=fc.col("type"),
-                name=fc.col("name"),
-                qualified_name=fc.col("qualified_name"),
-                docstring=fc.col("docstring"),
-                value=fc.col("value"),
-                annotation=fc.col("annotation"),
-                is_public=fc.col("is_public"),
-                is_private=fc.col("is_private"),
-                parameters=fc.col("parameters"),
-                returns=fc.col("returns"),
-                parent_class=fc.col("parent_class"),
-            ),
-        )
-        .cache()
+    api_df = api_df.with_column(
+        "api_element_summary",
+        fc.text.jinja(
+            summarization_template,
+            strict=False,
+            type=fc.col("type"),
+            name=fc.col("name"),
+            qualified_name=fc.col("qualified_name"),
+            docstring=fc.col("docstring"),
+            value=fc.col("value"),
+            annotation=fc.col("annotation"),
+            is_public=fc.col("is_public"),
+            is_private=fc.col("is_private"),
+            parameters=fc.col("parameters"),
+            returns=fc.col("returns"),
+            parent_class=fc.col("parent_class"),
+        ),
     )
-    
     # Save api_df table
     logger.info("Saving api_df table...")
     api_df.write.save_as_table("api_df", mode="overwrite")
@@ -227,9 +204,10 @@ def _populate_api_df(session: fc.Session, fenic_api: griffe.Module) -> DataFrame
 
 
 def _populate_hierarchy_df(api_df: DataFrame) -> DataFrame:
-    """Populate the hierarchy_df table with path and depth information."""
+    """Populate the hierarchy_df table."""
+    # Split the qualified name into parts
+    # Create hierarchy_df with depth and path information
     logger.info("Creating hierarchy_df...")
-    
     hierarchy_df = api_df.select(
         "*",
         # Split the qualified name into parts
@@ -251,7 +229,7 @@ def _populate_hierarchy_df(api_df: DataFrame) -> DataFrame:
 
 
 def _populate_fenic_summary(api_df: DataFrame) -> DataFrame:
-    """Create project summary using semantic reduction."""
+    # Create fenic_summary - aggregate module summaries
     logger.info("Creating module summaries...")
 
     # Filter to public modules only
@@ -281,8 +259,10 @@ def _populate_fenic_summary(api_df: DataFrame) -> DataFrame:
     project_summary_df = module_summaries.agg(
         fc.semantic.reduce(
             "Create a comprehensive summary of the Fenic project based on these module descriptions. "
-            "The summary should explain what Fenic is, its main features, and key capabilities.",
-            model_alias="flash",
+            "The summary should explain what Fenic is, its main features, and key capabilities. "
+            "Focus on user facing features -- for example, users do not need to understand how serde works, as that is an implementation detail. "
+            "Finally, in the context of fenic, MCP stands for Model Context Protocol.",
+            model_alias="mini",
             column=fc.col("module_name_and_summary"),
             max_output_tokens=4096,
         ).alias("project_summary")
@@ -290,65 +270,82 @@ def _populate_fenic_summary(api_df: DataFrame) -> DataFrame:
 
     # Save fenic_summary table
     logger.info("Saving fenic_summary table...")
-    summary_text = project_summary_df.to_pylist()[0]['project_summary']
-    logger.info(f"Generated Summary Length: {len(summary_text)} characters")
-    
+    logger.info(
+        f"Generated Summary: {project_summary_df.to_pylist()[0]['project_summary']}"
+    )
     project_summary_df.write.save_as_table("fenic_summary", mode="overwrite")
     return project_summary_df
 
 
-def _verify_tables(session: fc.Session):
-    """Verify that all tables were created successfully."""
-    logger.info("\nVerifying tables...")
-    
-    required_tables = ["api_df", "hierarchy_df", "fenic_summary"]
-    for table_name in required_tables:
-        if session.catalog.does_table_exist(table_name):
-            count = session.table(table_name).count()
-            logger.info(f"✓ {table_name}: {count} rows")
-            
-            # Check for required columns in api_df
-            if table_name == "api_df":
-                schema = session.table(table_name).schema
-                if "api_element_summary" in str(schema):
-                    logger.info("  - api_element_summary column present")
-                else:
-                    logger.warning("  - api_element_summary column missing")
-        else:
-            logger.error(f"✗ {table_name}: NOT FOUND")
-            raise ValueError(f"Table {table_name} not found")
+def _populate_project_context(
+    session: fc.Session, hierarchy_df: DataFrame, summary_df: DataFrame
+) -> None:
+    """Precompute the small, serving-time context returned by zero-arg tools."""
+    public_hierarchy = hierarchy_df.filter(
+        fc.col("is_public")
+        & (fc.col("type") != "attribute")
+        & ~fc.col("name").starts_with("_")
+    ).select("qualified_name", "name", "type", "depth", "path_parts")
+    api_tree = tree_to_string(build_tree(public_hierarchy.to_pydict()))
+    project_summary = summary_df.to_pylist()[0]["project_summary"]
+    project_overview = (
+        f"## Fenic Project Overview\n\n{project_summary}\n\n"
+        f"## API Tree\n\n{api_tree}"
+    )
+    session.create_dataframe(
+        {
+            "api_tree": [api_tree],
+            "project_overview": [project_overview],
+        }
+    ).write.save_as_table("fenic_project_context", mode="overwrite")
 
 
-def populate_tables(data_dir: str = None) -> None:
-    """Main function to populate all documentation tables.
-    
-    Args:
-        data_dir: Directory to store the tables. If None, uses FENIC_WORK_DIR 
-                 environment variable or defaults to ~/.fenic
-    """
-    # Determine working directory
-    if data_dir is None:
-        data_dir = os.environ.get("FENIC_WORK_DIR", os.path.expanduser("~/.fenic"))
-    
-    # Check for API key
-    if not os.environ.get("GEMINI_API_KEY"):
-        logger.warning("GEMINI_API_KEY is not set. Semantic features may be limited.")
-    
-    # Setup and populate tables
+def _populate_release_metadata(
+    session: fc.Session,
+    fenic_version: str,
+    source_sha: str,
+) -> None:
+    """Persist provenance for the documentation catalog."""
+    session.create_dataframe(
+        {
+            "fenic_version": [fenic_version],
+            "source_sha": [source_sha],
+        }
+    ).write.save_as_table("fenic_release_metadata", mode="overwrite")
+
+
+def populate_tables(data_dir: str = "./data") -> None:
+    """Build and persist every table required by the documentation server."""
+    log_fenic_version()
+    fenic_version = package_version("fenic")
+    expected_version = os.environ.get("FENIC_VERSION")
+    if expected_version and fenic_version != expected_version:
+        raise RuntimeError(
+            f"Expected fenic {expected_version}, but data prep loaded {fenic_version}"
+        )
     session = _setup_session(data_dir)
     fenic_api = _load_fenic_api()
     api_df = _populate_api_df(session, fenic_api)
-    _ = _populate_hierarchy_df(api_df)
-    _ = _populate_fenic_summary(api_df)
-    
-    # Verify tables
-    _verify_tables(session)
+    hierarchy_df = _populate_hierarchy_df(api_df)
+    summary_df = _populate_fenic_summary(api_df)
+    _populate_project_context(session, hierarchy_df, summary_df)
+    _populate_release_metadata(
+        session,
+        fenic_version,
+        os.environ.get("FENIC_SOURCE_SHA", "local"),
+    )
+    register_docs_tools(session)
 
     logger.info("\nSuccessfully created all required tables:")
-    logger.info("- api_df: Contains all API elements with enhanced summaries")
-    logger.info("- hierarchy_df: Contains hierarchy information with depth and path parts")
-    logger.info("- fenic_summary: Contains comprehensive project overview")
-    logger.info(f"\nTables stored in: {data_dir}")
+    logger.info("- api_df: Contains all API elements with metadata")
+    logger.info(
+        "- hierarchy_df: Contains hierarchy information with depth and path parts"
+    )
+    logger.info("- fenic_summary: Contains project overview")
+    logger.info("- fenic_project_context: Contains precomputed overview and API tree")
+    logger.info("- fenic_release_metadata: Contains release version and source commit")
+    logger.info("- MCP tools: Contains native parameterized documentation queries")
+    session.stop()
 
 
 if __name__ == "__main__":

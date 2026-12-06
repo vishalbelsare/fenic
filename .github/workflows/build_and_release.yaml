@@ -10,6 +10,7 @@ on:
       - .github/actions/maturin-build/**
       - rust/**
       - src/**
+      - pyproject.toml
   push:
     tags:
       - v*
@@ -115,7 +116,7 @@ jobs:
           )
         with:
           artifact-prefix: linux
-          interpreter: 3.10 3.11 3.12
+          interpreter: 3.10 3.11 3.12 3.13 3.14
           manylinux: ${{ matrix.platform.manylinux }}
           python-version: ${{ steps.python_version.outputs.python_version }}
           python-architecture: ${{ matrix.platform.python_arch }}
@@ -156,7 +157,7 @@ jobs:
           )
         with:
           artifact-prefix: macos
-          interpreter: 3.10 3.11 3.12
+          interpreter: 3.10 3.11 3.12 3.13 3.14
           manylinux: auto
           python-version: ${{ steps.python_version.outputs.python_version }}
           python-architecture: ${{ matrix.platform.python_arch }}
@@ -188,7 +189,7 @@ jobs:
       - uses: ./.github/actions/maturin-build
         with:
           artifact-prefix: windows
-          interpreter: 3.10 3.11 3.12
+          interpreter: 3.10 3.11 3.12 3.13 3.14
           manylinux: auto
           python-version: ${{ steps.python_version.outputs.python_version }}
           python-architecture: ${{ matrix.platform.python_arch }}
@@ -241,6 +242,14 @@ jobs:
         with:
           command: upload
           args: --skip-existing dist/*/*.*
+  deploy-docs-mcp:
+    name: deploy docs MCP
+    needs: publish-wheels-pypi
+    if: needs.publish-wheels-pypi.result == 'success'
+    uses: ./.github/workflows/deploy_docs_mcp.yaml
+    with:
+      fenic_version: ${{ github.ref_name }}
+    secrets: inherit
   publish-wheels-s3:
     name: publish wheels s3
     permissions:

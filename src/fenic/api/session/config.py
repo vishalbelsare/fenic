@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from fenic.core._inference.model_catalog import (
     AnthropicLanguageModelName,
+    AnthropicReasoningEffortType,
     CohereEmbeddingModelName,
     CompletionModelParameters,
     EmbeddingModelParameters,
@@ -17,15 +19,21 @@ from fenic.core._inference.model_catalog import (
     GoogleDeveloperLanguageModelName,
     GoogleVertexEmbeddingModelName,
     GoogleVertexLanguageModelName,
+    MediaResolutionType,
     ModelProvider,
     OpenAIEmbeddingModelName,
     OpenAILanguageModelName,
+    ThinkingLevelType,
+    TypeSafeLanguageModelName,
     model_catalog,
 )
 from fenic.core._resolved_session_config import (
+    OpenRouterReasoningEffort,
     ReasoningEffort,
+    ResolvedAdaptiveTokenEstimationConfig,
     ResolvedAnthropicModelConfig,
     ResolvedAnthropicModelProfile,
+    ResolvedCacheConfig,
     ResolvedCloudConfig,
     ResolvedCohereModelConfig,
     ResolvedCohereModelProfile,
@@ -41,9 +49,11 @@ from fenic.core._resolved_session_config import (
     ResolvedOpenRouterProviderRouting,
     ResolvedSemanticConfig,
     ResolvedSessionConfig,
+    ResolvedTypeSafeModelConfig,
     Verbosity,
 )
 from fenic.core.error import ConfigurationError, InternalError
+from fenic.core.types.enums import CacheBackend
 from fenic.core.types.provider_routing import (
     DataCollection,
     ModelQuantization,
@@ -90,9 +100,7 @@ class GoogleDeveloperEmbeddingModel(BaseModel):
 
         ```python
         config = GoogleDeveloperEmbeddingModelConfig(
-            model_name="gemini-embedding-001",
-            rpm=100,
-            tpm=1000
+            model_name="gemini-embedding-001", rpm=100, tpm=1000
         )
         ```
 
@@ -105,9 +113,11 @@ class GoogleDeveloperEmbeddingModel(BaseModel):
             tpm=1000,
             profiles={
                 "default": GoogleDeveloperEmbeddingModelConfig.Profile(),
-                "high_dim": GoogleDeveloperEmbeddingModelConfig.Profile(output_dimensionality=3072)
+                "high_dim": GoogleDeveloperEmbeddingModelConfig.Profile(
+                    output_dimensionality=3072
+                ),
             },
-            default_profile="default"
+            default_profile="default",
         )
         ```
     """
@@ -116,8 +126,12 @@ class GoogleDeveloperEmbeddingModel(BaseModel):
     model_provider: ModelProvider = Field(default=ModelProvider.GOOGLE_DEVELOPER)
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
 
     class Profile(BaseModel):
         """Profile configurations for Google Developer embedding models.
@@ -134,7 +148,9 @@ class GoogleDeveloperEmbeddingModel(BaseModel):
             Configuring a profile with custom dimensionality:
 
             ```python
-            profile = GoogleDeveloperEmbeddingModelConfig.Profile(output_dimensionality=3072)
+            profile = GoogleDeveloperEmbeddingModelConfig.Profile(
+                output_dimensionality=3072
+            )
             ```
 
             Configuring a profile with default settings:
@@ -143,11 +159,18 @@ class GoogleDeveloperEmbeddingModel(BaseModel):
             profile = GoogleDeveloperEmbeddingModelConfig.Profile()
             ```
         """
+
         model_config = ConfigDict(extra="forbid")
 
-        output_dimensionality: Optional[int] = Field(default=None, gt=0, le=3072, description="Dimensionality of the embedding created by this model")
-        task_type: GoogleEmbeddingTaskType = Field(default="SEMANTIC_SIMILARITY", description="Type of the task")
-
+        output_dimensionality: Optional[int] = Field(
+            default=None,
+            gt=0,
+            le=3072,
+            description="Dimensionality of the embedding created by this model",
+        )
+        task_type: GoogleEmbeddingTaskType = Field(
+            default="SEMANTIC_SIMILARITY", description="Type of the task"
+        )
 
 
 class GoogleDeveloperLanguageModel(BaseModel):
@@ -168,7 +191,7 @@ class GoogleDeveloperLanguageModel(BaseModel):
 
         ```python
         config = GoogleDeveloperLanguageModel(
-            model_name="gemini-2.0-flash",
+            model_name="gemini-2.5-flash",
             rpm=100,
             tpm=1000
         )
@@ -183,13 +206,18 @@ class GoogleDeveloperLanguageModel(BaseModel):
             tpm=1000,
             profiles={
                 "thinking_disabled": GoogleDeveloperLanguageModel.Profile(),
-                "fast": GoogleDeveloperLanguageModel.Profile(thinking_token_budget=1024),
-                "thorough": GoogleDeveloperLanguageModel.Profile(thinking_token_budget=8192)
+                "fast": GoogleDeveloperLanguageModel.Profile(
+                    thinking_token_budget=1024
+                ),
+                "thorough": GoogleDeveloperLanguageModel.Profile(
+                    thinking_token_budget=8192
+                ),
             },
-            default_profile="fast"
+            default_profile="fast",
         )
         ```
     """
+
     model_name: GoogleDeveloperLanguageModelName
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
@@ -209,27 +237,26 @@ class GoogleDeveloperLanguageModel(BaseModel):
                 the prompt, set this to -1. Note that Gemini models take this as a suggestion -- and not a hard limit.
                 It is very possible for the model to generate far more thinking tokens than the suggested budget, and for the
                 model to generate reasoning tokens even if thinking is disabled.
+                Note: For gemini-3 models, use thinking_level instead.
+            thinking_level: For gemini-3+ models, set the thinking level to high, medium, low, or minimal.
+                This parameter is mutually exclusive with thinking_token_budget.
+            media_resolution: For gemini-3+ models, set the media resolution for PDF processing.
+                Can be "low", "medium", or "high". Affects token cost per page.
 
         Raises:
             ConfigurationError: If a profile is set with parameters that are not supported by the model.
 
         Example:
-            Configuring a profile with a fixed thinking budget:
+            Configuring a profile with a fixed thinking budget (gemini-2.5 and earlier):
 
             ```python
             profile = GoogleDeveloperLanguageModel.Profile(thinking_token_budget=4096)
             ```
 
-            Configuring a profile with automatic thinking budget:
+            Configuring a profile with thinking level (gemini-3+):
 
             ```python
-            profile = GoogleDeveloperLanguageModel.Profile(thinking_token_budget=-1)
-            ```
-
-            Configuring a profile with thinking disabled:
-
-            ```python
-            profile = GoogleDeveloperLanguageModel.Profile(thinking_token_budget=0)
+            profile = GoogleDeveloperLanguageModel.Profile(thinking_level="high")
             ```
         """
 
@@ -237,6 +264,12 @@ class GoogleDeveloperLanguageModel(BaseModel):
 
         thinking_token_budget: Optional[int] = Field(
             default=None, description="The thinking budget in tokens.", ge=-1, lt=32768
+        )
+        thinking_level: Optional[ThinkingLevelType] = Field(
+            default=None, description="The thinking level for gemini-3+ models (high, medium, low, or minimal)."
+        )
+        media_resolution: Optional[MediaResolutionType] = Field(
+            default=None, description="The media resolution for PDF processing in gemini-3+ models."
         )
 
 
@@ -258,9 +291,7 @@ class GoogleVertexEmbeddingModel(BaseModel):
 
         ```python
         embedding_model = GoogleVertexEmbeddingModel(
-            model_name="gemini-embedding-001",
-            rpm=100,
-            tpm=1000
+            model_name="gemini-embedding-001", rpm=100, tpm=1000
         )
         ```
 
@@ -273,9 +304,11 @@ class GoogleVertexEmbeddingModel(BaseModel):
             tpm=1000,
             profiles={
                 "default": GoogleVertexEmbeddingModel.Profile(),
-                "high_dim": GoogleVertexEmbeddingModel.Profile(output_dimensionality=3072)
+                "high_dim": GoogleVertexEmbeddingModel.Profile(
+                    output_dimensionality=3072
+                ),
             },
-            default_profile="default"
+            default_profile="default",
         )
         ```
     """
@@ -284,8 +317,12 @@ class GoogleVertexEmbeddingModel(BaseModel):
     model_provider: ModelProvider = Field(default=ModelProvider.GOOGLE_VERTEX)
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
 
     class Profile(BaseModel):
         """Profile configurations for Google Vertex embedding models.
@@ -302,7 +339,9 @@ class GoogleVertexEmbeddingModel(BaseModel):
             Configuring a profile with custom dimensionality:
 
             ```python
-            profile = GoogleVertexEmbeddingModelConfig.Profile(output_dimensionality=3072)
+            profile = GoogleVertexEmbeddingModelConfig.Profile(
+                output_dimensionality=3072
+            )
             ```
 
             Configuring a profile with default settings:
@@ -311,10 +350,19 @@ class GoogleVertexEmbeddingModel(BaseModel):
             profile = GoogleVertexEmbeddingModelConfig.Profile()
             ```
         """
+
         model_config = ConfigDict(extra="forbid")
 
-        output_dimensionality: Optional[int] = Field(default=None, ge=768, le=3072, description="Dimensionality of the embedding created by this model")
-        task_type: GoogleEmbeddingTaskType = Field(default="SEMANTIC_SIMILARITY", description="Type of the task")
+        output_dimensionality: Optional[int] = Field(
+            default=None,
+            ge=768,
+            le=3072,
+            description="Dimensionality of the embedding created by this model",
+        )
+        task_type: GoogleEmbeddingTaskType = Field(
+            default="SEMANTIC_SIMILARITY", description="Type of the task"
+        )
+
 
 class GoogleVertexLanguageModel(BaseModel):
     """Configuration for Google Vertex AI models.
@@ -334,9 +382,7 @@ class GoogleVertexLanguageModel(BaseModel):
 
         ```python
         config = GoogleVertexLanguageModel(
-            model_name="gemini-2.0-flash",
-            rpm=100,
-            tpm=1000
+            model_name="gemini-2.5-flash", rpm=100, tpm=1000
         )
         ```
 
@@ -350,9 +396,11 @@ class GoogleVertexLanguageModel(BaseModel):
             profiles={
                 "thinking_disabled": GoogleVertexLanguageModel.Profile(),
                 "fast": GoogleVertexLanguageModel.Profile(thinking_token_budget=1024),
-                "thorough": GoogleVertexLanguageModel.Profile(thinking_token_budget=8192)
+                "thorough": GoogleVertexLanguageModel.Profile(
+                    thinking_token_budget=8192
+                ),
             },
-            default_profile="fast"
+            default_profile="fast",
         )
         ```
     """
@@ -360,8 +408,12 @@ class GoogleVertexLanguageModel(BaseModel):
     model_name: GoogleVertexLanguageModelName
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
 
     class Profile(BaseModel):
         """Profile configurations for Google Vertex models.
@@ -376,33 +428,39 @@ class GoogleVertexLanguageModel(BaseModel):
                 the prompt, set this to -1. Note that Gemini models take this as a suggestion -- and not a hard limit.
                 It is very possible for the model to generate far more thinking tokens than the suggested budget, and for the
                 model to generate reasoning tokens even if thinking is disabled.
+                Note: For gemini-3 models, use thinking_level instead.
+            thinking_level: For gemini-3+ models, set the thinking level to high, medium, low, or minimal.
+                This parameter is mutually exclusive with thinking_token_budget.
+            media_resolution: For gemini-3+ models, set the media resolution for PDF processing.
+                Can be "low", "medium", or "high". Affects token cost per page.
 
         Raises:
             ConfigurationError: If a profile is set with parameters that are not supported by the model.
 
         Example:
-            Configuring a profile with a fixed thinking budget:
+            Configuring a profile with a fixed thinking budget (gemini-2.5 and earlier):
 
             ```python
             profile = GoogleVertexLanguageModel.Profile(thinking_token_budget=4096)
             ```
 
-            Configuring a profile with automatic thinking budget:
+            Configuring a profile with thinking level (gemini-3+):
 
             ```python
-            profile = GoogleVertexLanguageModel.Profile(thinking_token_budget=-1)
-            ```
-
-            Configuring a profile with thinking disabled:
-
-            ```python
-            profile = GoogleVertexLanguageModel.Profile(thinking_token_budget=0)
+            profile = GoogleVertexLanguageModel.Profile(thinking_level="high")
             ```
         """
+
         model_config = ConfigDict(extra="forbid")
 
         thinking_token_budget: Optional[int] = Field(
             default=None, description="The thinking budget in tokens.", ge=-1, lt=32768
+        )
+        thinking_level: Optional[ThinkingLevelType] = Field(
+            default=None, description="The thinking level for gemini-3+ models (high, medium, low, or minimal)."
+        )
+        media_resolution: Optional[MediaResolutionType] = Field(
+            default=None, description="The media resolution for PDF processing in gemini-3+ models."
         )
 
 
@@ -428,11 +486,7 @@ class OpenAILanguageModel(BaseModel):
         Configuring an OpenAI language model with rate limits:
 
         ```python
-        config = OpenAILanguageModel(
-            model_name="gpt-4.1-nano",
-            rpm=100,
-            tpm=100
-        )
+        config = OpenAILanguageModel(model_name="gpt-4.1-nano", rpm=100, tpm=100)
         ```
 
         Configuring an OpenAI model with profiles:
@@ -444,9 +498,9 @@ class OpenAILanguageModel(BaseModel):
             tpm=100,
             profiles={
                 "fast": OpenAILanguageModel.Profile(reasoning_effort="low"),
-                "thorough": OpenAILanguageModel.Profile(reasoning_effort="high")
+                "thorough": OpenAILanguageModel.Profile(reasoning_effort="high"),
             },
-            default_profile="fast"
+            default_profile="fast",
         )
         ```
 
@@ -461,26 +515,51 @@ class OpenAILanguageModel(BaseModel):
                     tpm=1_000_000,
                     profiles={
                         "fast": OpenAILanguageModel.Profile(reasoning_effort="low"),
-                        "thorough": OpenAILanguageModel.Profile(reasoning_effort="high")
+                        "thorough": OpenAILanguageModel.Profile(
+                            reasoning_effort="high"
+                        ),
                     },
-                    default_profile="fast"
+                    default_profile="fast",
                 )
             },
-            default_language_model="o4"
+            default_language_model="o4",
         )
 
         # Will use the default "fast" profile for the "o4" model
-        semantic.map(instruction="Construct a formal proof of the {hypothesis}.", model_alias="o4")
+        semantic.map(
+            instruction="Construct a formal proof of the {hypothesis}.",
+            model_alias="o4",
+        )
 
         # Will use the "thorough" profile for the "o4" model
-        semantic.map(instruction="Construct a formal proof of the {hypothesis}.", model_alias=ModelAlias(name="o4", profile="thorough"))
+        semantic.map(
+            instruction="Construct a formal proof of the {hypothesis}.",
+            model_alias=ModelAlias(name="o4", profile="thorough"),
+        )
         ```
     """
-    model_name: OpenAILanguageModelName = Field(..., description="The name of the OpenAI model to use")
+
+    model_name: OpenAILanguageModelName = Field(
+        ..., description="The name of the OpenAI model to use"
+    )
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    max_backoffs: int = Field(
+        default=10,
+        ge=0,
+        strict=True,
+        description="Maximum retry attempts after the initial request.",
+    )
+    base_url: Optional[str] = Field(
+        default=None,
+        description="Custom base URL for the OpenAI API (e.g., for proxies or gateways)",
+    )
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
 
     class Profile(BaseModel):
         """OpenAI-specific profile configurations.
@@ -490,15 +569,21 @@ class OpenAILanguageModel(BaseModel):
 
         Attributes:
             reasoning_effort: Provide a reasoning effort. Only for gpt5 and o-series models.
-                If reasoning effort is not provided, the `reasoning_effort` will default to `low`
-                (for o-series models) or `minimal` (for gpt5 models).
-            verbosity: Provide a verbosity level. Only for gpt5 models.
+                Valid values: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'.
+                - For gpt-5.6 models: supports 'xhigh' and 'max'
+                - For gpt-5.5 models: defaults to 'medium', supports 'xhigh'
+                - For gpt-5.4 models: defaults to 'none' (disabled reasoning), supports 'xhigh'
+                - For gpt-5.1 and gpt-5.2 models: defaults to 'none' (disabled reasoning), does NOT support 'minimal' or 'xhigh'
+                - For gpt-5 models: defaults to 'minimal', does NOT support 'none'
+                - For o-series models: defaults to 'low', does NOT support 'none' or 'minimal'
+            verbosity: Provide a verbosity level. Only for gpt5/gpt5.1 models.
 
         Raises:
             ConfigurationError: If a profile is set with parameters that are not supported by the model.
 
         Note:
-            When using an o-series or gpt5 reasoning model, the `temperature` cannot be customized -- any changes to `temperature` will be ignored.
+            When using an o-series or gpt5 reasoning model with reasoning enabled, the `temperature` cannot be customized.
+            For gpt-5.1 models with reasoning_effort='none', temperature CAN be customized.
 
         Example:
             Configuring a profile with medium reasoning effort:
@@ -534,15 +619,230 @@ class OpenAIEmbeddingModel(BaseModel):
 
         ```python
         config = OpenAIEmbeddingModel(
-            model_name="text-embedding-3-small",
-            rpm=100,
-            tpm=100
+            model_name="text-embedding-3-small", rpm=100, tpm=100
         )
         ```
     """
-    model_name: OpenAIEmbeddingModelName = Field(..., description="The name of the OpenAI embedding model to use")
+
+    model_name: OpenAIEmbeddingModelName = Field(
+        ..., description="The name of the OpenAI embedding model to use"
+    )
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
+    base_url: Optional[str] = Field(
+        default=None,
+        description="Custom base URL for the OpenAI API (e.g., for proxies or gateways)",
+    )
+
+
+class OpenAICompatibleLanguageModel(BaseModel):
+    """Configuration for a user-declared model at an OpenAI-compatible endpoint.
+
+    Unlike OpenAILanguageModel, this class requires an endpoint and model
+    parameters. Token costs default to zero. Registration is process-wide:
+    identical declarations are accepted; conflicting parameters raise
+    ConfigurationError. The existing OpenAI client sends requests.
+
+    Attributes:
+        model_name: The model name served by the endpoint.
+        base_url: The endpoint's OpenAI-compatible API URL.
+        model_parameters: Context window, output limit, and optional token costs.
+        rpm: Requests per minute; must be positive.
+        tpm: Tokens per minute; must be positive.
+        max_backoffs: Maximum retry attempts after the initial request.
+        profiles: Optional OpenAI request profiles.
+        default_profile: Default profile name.
+    """
+
+    model_name: str = Field(..., min_length=1)
+    base_url: str = Field(..., min_length=1)
+    model_parameters: ModelParameters
+    rpm: int = Field(..., gt=0)
+    tpm: int = Field(..., gt=0)
+    max_backoffs: int = Field(
+        default=10,
+        ge=0,
+        strict=True,
+        description="Maximum retry attempts after the initial request.",
+    )
+    profiles: Optional[dict[str, OpenAILanguageModel.Profile]] = None
+    default_profile: Optional[str] = None
+
+    @model_validator(mode="after")
+    def register_model_parameters(self) -> OpenAICompatibleLanguageModel:
+        """Register the declared parameters under the compatible provider."""
+        model_catalog.register_openai_compatible_model(
+            self.model_name, self.model_parameters.to_catalog_parameters()
+        )
+        return self
+
+    class ModelParameters(BaseModel):
+        """Parameters for an OpenAI-compatible completion model outside the OpenAI catalog.
+
+        fenic uses these to size batches, cap output tokens, and report cost. Self-hosted
+        endpoints usually have no per-token price, so the cost fields default to zero.
+
+        Attributes:
+            context_window_length: Maximum number of tokens in the model's context window.
+            max_output_tokens: Maximum number of tokens the model can generate per request.
+            input_token_cost: Cost per input token in USD. Defaults to 0.0.
+            output_token_cost: Cost per output token in USD. Defaults to 0.0.
+            cached_input_token_read_cost: Cost per cached input token read in USD. Defaults to 0.0.
+            supports_custom_temperature: Whether the model accepts a custom `temperature`.
+
+        Example:
+            Describing a self-hosted model with a 32k context window:
+
+            ```python
+            parameters = OpenAICompatibleLanguageModel.ModelParameters(
+                context_window_length=32_768, max_output_tokens=4_096
+            )
+            ```
+        """
+
+        model_config = ConfigDict(extra="forbid")
+
+        context_window_length: int = Field(
+            ..., gt=0, description="Maximum number of tokens in the context window"
+        )
+        max_output_tokens: int = Field(
+            ...,
+            gt=0,
+            description="Maximum number of tokens the model can generate in a single request",
+        )
+        input_token_cost: float = Field(
+            default=0.0, ge=0, description="Cost per input token in USD"
+        )
+        output_token_cost: float = Field(
+            default=0.0, ge=0, description="Cost per output token in USD"
+        )
+        cached_input_token_read_cost: float = Field(
+            default=0.0, ge=0, description="Cost per cached input token read in USD"
+        )
+        supports_custom_temperature: bool = Field(
+            default=True, description="Whether the model supports a custom temperature"
+        )
+
+        def to_catalog_parameters(self) -> CompletionModelParameters:
+            """Converts this configuration into catalog completion parameters.
+
+            Returns:
+                The equivalent CompletionModelParameters.
+            """
+            return CompletionModelParameters(
+                input_token_cost=self.input_token_cost,
+                output_token_cost=self.output_token_cost,
+                cached_input_token_read_cost=self.cached_input_token_read_cost,
+                context_window_length=self.context_window_length,
+                max_output_tokens=self.max_output_tokens,
+                supports_custom_temperature=self.supports_custom_temperature,
+            )
+
+
+class OpenAICompatibleEmbeddingModel(BaseModel):
+    """Configuration for user-declared embeddings at an OpenAI-compatible endpoint.
+
+    The endpoint and model parameters are required. Token costs default to zero.
+    Identical declarations are accepted; conflicting parameters raise
+    ConfigurationError. Requests use the existing OpenAI embeddings client.
+
+    Attributes:
+        model_name: The model name served by the endpoint.
+        base_url: The endpoint's OpenAI-compatible API URL.
+        model_parameters: Output dimensions, input limit, and optional token cost.
+        rpm: Requests per minute; must be positive.
+        tpm: Tokens per minute; must be positive.
+    """
+
+    model_name: str = Field(..., min_length=1)
+    base_url: str = Field(..., min_length=1)
+    model_parameters: ModelParameters
+    rpm: int = Field(..., gt=0)
+    tpm: int = Field(..., gt=0)
+
+    @model_validator(mode="after")
+    def register_model_parameters(self) -> OpenAICompatibleEmbeddingModel:
+        """Register the declared parameters under the compatible provider."""
+        model_catalog.register_openai_compatible_model(
+            self.model_name, self.model_parameters.to_catalog_parameters()
+        )
+        return self
+
+    class ModelParameters(BaseModel):
+        """Parameters for an OpenAI-compatible embedding model outside the OpenAI catalog.
+
+        fenic uses these to size batches and report cost. Self-hosted endpoints usually have
+        no per-token price, so the cost field defaults to zero.
+
+        Attributes:
+            output_dimensions: The dimensionality the model emits. Pass a list when the
+                endpoint supports several, in which case the last entry is the default.
+            max_input_size: Maximum number of tokens accepted in a single input string.
+            input_token_cost: Cost per input token in USD. Defaults to 0.0.
+
+        Example:
+            Describing a self-hosted 768-dimension embedding model:
+
+            ```python
+            parameters = OpenAICompatibleEmbeddingModel.ModelParameters(
+                output_dimensions=768, max_input_size=512
+            )
+            ```
+        """
+
+        model_config = ConfigDict(extra="forbid")
+
+        output_dimensions: Union[int, list[int]] = Field(
+            ...,
+            description="The output dimensionality, or the list of supported options",
+        )
+        max_input_size: int = Field(
+            ...,
+            gt=0,
+            description="Maximum number of tokens accepted in a single input string",
+        )
+        input_token_cost: float = Field(
+            default=0.0, ge=0, description="Cost per input token in USD"
+        )
+
+        @field_validator("output_dimensions")
+        @classmethod
+        def validate_output_dimensions(
+            cls, output_dimensions: Union[int, list[int]]
+        ) -> Union[int, list[int]]:
+            """Validates that every declared output dimension is positive.
+
+            Args:
+                output_dimensions: The dimensionality, or the list of supported options.
+
+            Returns:
+                The validated output dimensions.
+
+            Raises:
+                ValueError: If a dimension is not positive, or if an empty list is given.
+            """
+            dimensions = (
+                output_dimensions
+                if isinstance(output_dimensions, list)
+                else [output_dimensions]
+            )
+            if not dimensions:
+                raise ValueError("output_dimensions must not be empty")
+            if any(dimension <= 0 for dimension in dimensions):
+                raise ValueError("output_dimensions must be positive")
+            return output_dimensions
+
+        def to_catalog_parameters(self) -> EmbeddingModelParameters:
+            """Converts this configuration into catalog embedding parameters.
+
+            Returns:
+                The equivalent EmbeddingModelParameters.
+            """
+            return EmbeddingModelParameters(
+                input_token_cost=self.input_token_cost,
+                allowed_output_dimensions=self.output_dimensions,
+                max_input_size=self.max_input_size,
+            )
 
 
 class AnthropicLanguageModel(BaseModel):
@@ -564,10 +864,7 @@ class AnthropicLanguageModel(BaseModel):
 
         ```python
         config = AnthropicLanguageModel(
-            model_name="claude-3-5-haiku-latest",
-            rpm=100,
-            input_tpm=100,
-            output_tpm=100
+            model_name="claude-haiku-4-5", rpm=100, input_tpm=100, output_tpm=100
         )
         ```
 
@@ -578,7 +875,7 @@ class AnthropicLanguageModel(BaseModel):
             semantic=SemanticConfig(
                 language_models={
                     "claude": AnthropicLanguageModel(
-                        model_name="claude-opus-4-0",
+                        model_name="claude-sonnet-4-6",
                         rpm=100,
                         input_tpm=100,
                         output_tpm=100,
@@ -600,28 +897,53 @@ class AnthropicLanguageModel(BaseModel):
         semantic.map(instruction="Construct a formal proof of the {hypothesis}.", model_alias=ModelAlias(name="claude", profile="thorough"))
         ```
     """
-    model_name: AnthropicLanguageModelName = Field(..., description="The name of the Anthropic model to use")
+
+    model_name: AnthropicLanguageModelName = Field(
+        ..., description="The name of the Anthropic model to use"
+    )
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
-    input_tpm: int = Field(..., gt=0, description="Input tokens per minute; must be > 0")
-    output_tpm: int = Field(..., gt=0, description="Output tokens per minute; must be > 0")
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    input_tpm: int = Field(
+        ..., gt=0, description="Input tokens per minute; must be > 0"
+    )
+    output_tpm: int = Field(
+        ..., gt=0, description="Output tokens per minute; must be > 0"
+    )
+    base_url: Optional[str] = Field(
+        default=None,
+        description="Custom base URL for the Anthropic API (e.g., for proxies)",
+    )
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
 
     class Profile(BaseModel):
         """Anthropic-specific profile configurations.
 
         This class defines profile configurations for Anthropic models, allowing
-        different thinking token budget settings to be applied to the same model.
+        different thinking and effort settings to be applied to the same model.
 
         Attributes:
             thinking_token_budget: Provide a default thinking budget in tokens. If not provided,
                 thinking will be disabled for the profile. The minimum token budget supported by Anthropic is 1024 tokens.
+                For Claude models that use adaptive thinking, use `effort` instead.
+            effort: Provider-native Anthropic effort level. Supported values vary by model:
+                low, medium, high, xhigh, and max.
+                On adaptive-thinking models the thinking budget shares the request's
+                output token window rather than being reserved on top of it, so very
+                high effort levels can consume part of the visible completion budget.
 
         Raises:
             ConfigurationError: If a profile is set with parameters that are not supported by the model.
 
         Note:
-            If `thinking_token_budget` is set, `temperature` cannot be customized -- any changes to `temperature` will be ignored.
+            If `thinking_token_budget` or adaptive `effort` enables thinking,
+            `temperature` cannot be customized -- any changes to `temperature`
+            will be ignored. Effort-only profiles on non-adaptive models
+            configure Anthropic `output_config` without enabling thinking, so
+            custom `temperature` remains available when the model supports it.
 
         Example:
             Configuring a profile with a thinking budget:
@@ -635,7 +957,14 @@ class AnthropicLanguageModel(BaseModel):
             ```python
             profile = AnthropicLanguageModel.Profile(thinking_token_budget=8192)
             ```
+
+            Configuring a profile with effort:
+
+            ```python
+            profile = AnthropicLanguageModel.Profile(effort="xhigh")
+            ```
         """
+
         model_config = ConfigDict(extra="forbid")
 
         thinking_token_budget: Optional[int] = Field(
@@ -643,8 +972,12 @@ class AnthropicLanguageModel(BaseModel):
             description="The thinking budget in tokens for the profile",
             ge=1024,
         )
+        effort: Optional[AnthropicReasoningEffortType] = Field(
+            default=None,
+            description="The Anthropic effort level for the profile",
+        )
 
-ParsingEngine = Literal["mistral-ocr", "pdf-text", "native"]
+ParsingEngine = Literal["mistral-ocr", "cloudflare-ai", "pdf-text", "native"]
 
 class OpenRouterLanguageModel(BaseModel):
     """Configuration for OpenRouter language models.
@@ -673,23 +1006,25 @@ class OpenRouterLanguageModel(BaseModel):
         profiles={
             "default": OpenRouterLanguageModel.Profile(
                 provider=OpenRouterLanguageModel.Provider(
-                    sort="price" # Routes to the cheapest available provider
+                    sort="price"  # Routes to the cheapest available provider
                 )
             )
-        }
+        },
     )
     ```
     Example:
     ```python
     OpenRouterLanguageModel(
-        model_name="anthropic/claude-sonnet-4-0-latest",
+        model_name="anthropic/claude-sonnet-4",
         profiles={
             "default": OpenRouterLanguageModel.Profile(
                 provider=OpenRouterLanguageModel.Provider(
-                    only=["Anthropic"] # ensures the request will only be routed to Anthropic and not AWS Bedrock or Google Vertex
+                    only=[
+                        "Anthropic"
+                    ]  # ensures the request will only be routed to Anthropic and not AWS Bedrock or Google Vertex
                 )
             )
-        }
+        },
     )
     ```
     Example:
@@ -713,13 +1048,17 @@ class OpenRouterLanguageModel(BaseModel):
 
     model_name: str = Field(
         ...,
-        description="The name of the OpenRouter model to use, typically `{provider}/{model_name}`"
+        description="The name of the OpenRouter model to use, typically `{provider}/{model_name}`",
     )
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
     structured_output_strategy: Optional[StructuredOutputStrategy] = Field(
         default=None,
-        description="The strategy to use for structured output if a model supports both tool calling and structured outputs. `prefer_tools`: prefer using tools over response format. `prefer_response_format`: prefer using response format over tools."
+        description="The strategy to use for structured output if a model supports both tool calling and structured outputs. `prefer_tools`: prefer using tools over response format. `prefer_response_format`: prefer using response format over tools.",
     )
 
     class Provider(BaseModel):
@@ -741,6 +1080,7 @@ class OpenRouterLanguageModel(BaseModel):
             max_prompt_price: Maximum prompt price ($USD per 1M tokens).
             max_completion_price: Maximum completion price ($USD per 1M tokens).
         """
+
         model_config = ConfigDict(extra="forbid")
 
         order: Optional[list[str]] = Field(
@@ -781,7 +1121,7 @@ class OpenRouterLanguageModel(BaseModel):
                 ([OpenRouter Documentation](https://openrouter.ai/docs/features/model-routing#the-models-parameter)).
             provider: Provider routing preferences (include/exclude specific providers, set provider ranking method preference)
                 ([OpenRouter Documentation](https://openrouter.ai/docs/features/provider-routing)).
-            reasoning_effort: OpenAI Style reasoning effort configuration (low, medium, high).
+            reasoning_effort: OpenRouter reasoning effort configuration (none, minimal, low, medium, high, xhigh, max).
                 If the model does support reasoning, but not `reasoning_effort`, a `reasoning_max_tokens` will be calculated
                 that is roughly equivalent as a percentage of the model's maximum output size
                 ([OpenRouter Documentation](https://openrouter.ai/docs/use-cases/reasoning-tokens#reasoning-effort-level))
@@ -792,9 +1132,10 @@ class OpenRouterLanguageModel(BaseModel):
             parsing_engine: The parsing engine to use for processing PDF files.  By default, the model's native parsing engine will be used.  If the model doesn't support PDF processing and the parsing engine is not provided, an error will be raised.  Note: 'mistral-ocr' incurs additional costs.
                 ([OpenRouter Documentation](https://openrouter.ai/docs/features/multimodal/pdfs))
         """
+
         model_config = ConfigDict(extra="forbid")
 
-        reasoning_effort: Optional[Literal["high", "medium", "low"]] = Field(
+        reasoning_effort: Optional[OpenRouterReasoningEffort] = Field(
             default=None, description="OpenAI-style reasoning effort"
         )
         reasoning_max_tokens: Optional[int] = Field(
@@ -846,25 +1187,28 @@ class CohereEmbeddingModel(BaseModel):
             tpm=50_000,
             profiles={
                 "high_dim": CohereEmbeddingModel.Profile(
-                    embedding_dimensionality=1536,
-                    embedding_task_type="search_document"
+                    embedding_dimensionality=1536, embedding_task_type="search_document"
                 ),
                 "classification": CohereEmbeddingModel.Profile(
-                    embedding_dimensionality=1024,
-                    embedding_task_type="classification"
-                )
+                    embedding_dimensionality=1024, embedding_task_type="classification"
+                ),
             },
-            default_profile="high_dim"
+            default_profile="high_dim",
         )
         ```
     """
+
     model_name: CohereEmbeddingModelName = Field(
         ..., description="The name of the Cohere model to use"
     )
     rpm: int = Field(..., gt=0, description="Requests per minute; must be > 0")
     tpm: int = Field(..., gt=0, description="Tokens per minute; must be > 0")
-    profiles: Optional[dict[str, Profile]] = Field(default=None, description=profiles_desc)
-    default_profile: Optional[str] = Field(default=None, description=default_profiles_desc)
+    profiles: Optional[dict[str, Profile]] = Field(
+        default=None, description=profiles_desc
+    )
+    default_profile: Optional[str] = Field(
+        default=None, description=default_profiles_desc
+    )
 
     class Profile(BaseModel):
         """Profile configurations for Cohere embedding models.
@@ -893,22 +1237,65 @@ class CohereEmbeddingModel(BaseModel):
 
         model_config = ConfigDict(extra="forbid")
 
-        output_dimensionality: Optional[int] = Field(default=None, gt=0, le=1536, description="Dimensionality of the embedding created by this model")
-        input_type: CohereEmbeddingTaskType = Field(default="search_document", description="Type of input")
+        output_dimensionality: Optional[int] = Field(
+            default=None,
+            gt=0,
+            le=1536,
+            description="Dimensionality of the embedding created by this model",
+        )
+        input_type: CohereEmbeddingTaskType = Field(
+            default="search_document", description="Type of input"
+        )
 
 
 EmbeddingModel = Union[
     OpenAIEmbeddingModel,
+    OpenAICompatibleEmbeddingModel,
     GoogleVertexEmbeddingModel,
     GoogleDeveloperEmbeddingModel,
     CohereEmbeddingModel,
 ]
+class TypeSafeLanguageModel(BaseModel):
+    """Configure a TypeSafe model for native typed judgments.
+
+    Install ``fenic[typesafe]`` and set ``TYPESAFE_API_KEY``. These models answer
+    closed questions; they do not generate free-form map or extract output.
+    Questions carry their own instructions and criteria, not model profiles.
+
+    Attributes:
+        model_name: Provider model identifier, such as ``jev-1.13.0``.
+        rpm: Requests per minute.
+        tpm: Input tokens per minute.
+        base_url: Optional provider endpoint override.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    model_name: TypeSafeLanguageModelName = Field(
+        ..., description="TypeSafe model identifier."
+    )
+    rpm: int = Field(..., description="Requests per minute limit.", gt=0)
+    tpm: int = Field(..., description="Input tokens per minute limit.", gt=0)
+    max_backoffs: int = Field(
+        default=2,
+        ge=0,
+        strict=True,
+        description="Maximum retry attempts after the initial request.",
+    )
+    base_url: Optional[str] = Field(
+        default=None, description="Provider endpoint override."
+    )
+    profiles: None = None
+    default_profile: None = None
+
+
 LanguageModel = Union[
     OpenAILanguageModel,
+    OpenAICompatibleLanguageModel,
     AnthropicLanguageModel,
     GoogleDeveloperLanguageModel,
     GoogleVertexLanguageModel,
     OpenRouterLanguageModel,
+    TypeSafeLanguageModel,
 ]
 ModelConfig = Union[EmbeddingModel, LanguageModel]
 
@@ -937,11 +1324,7 @@ class SemanticConfig(BaseModel):
         ```python
         config = SemanticConfig(
             language_models={
-                "gpt4": OpenAILanguageModel(
-                    model_name="gpt-4.1-nano",
-                    rpm=100,
-                    tpm=100
-                )
+                "gpt4": OpenAILanguageModel(model_name="gpt-4.1-nano", rpm=100, tpm=100)
             }
         )
         ```
@@ -952,31 +1335,25 @@ class SemanticConfig(BaseModel):
         config = SemanticConfig(
             language_models={
                 "gpt4": OpenAILanguageModel(
-                    model_name="gpt-4.1-nano",
-                    rpm=100,
-                    tpm=100
+                    model_name="gpt-4.1-nano", rpm=100, tpm=100
                 ),
                 "claude": AnthropicLanguageModel(
-                    model_name="claude-3-5-haiku-latest",
+                    model_name="claude-haiku-4-5",
                     rpm=100,
                     input_tpm=100,
-                    output_tpm=100
+                    output_tpm=100,
                 ),
                 "gemini": GoogleDeveloperLanguageModel(
-                    model_name="gemini-2.0-flash",
-                    rpm=100,
-                    tpm=1000
-                )
+                    model_name="gemini-2.5-flash", rpm=100, tpm=1000
+                ),
             },
             default_language_model="gpt4",
             embedding_models={
                 "openai_embeddings": OpenAIEmbeddingModel(
-                    model_name="text-embedding-3-small",
-                    rpm=100,
-                    tpm=100
+                    model_name="text-embedding-3-small", rpm=100, tpm=100
                 )
             },
-            default_embedding_model="openai_embeddings"
+            default_embedding_model="openai_embeddings",
         )
         ```
 
@@ -991,23 +1368,25 @@ class SemanticConfig(BaseModel):
                     tpm=100,
                     profiles={
                         "fast": OpenAILanguageModel.Profile(reasoning_effort="low"),
-                        "thorough": OpenAILanguageModel.Profile(reasoning_effort="high")
+                        "thorough": OpenAILanguageModel.Profile(
+                            reasoning_effort="high"
+                        ),
                     },
-                    default_profile="fast"
+                    default_profile="fast",
                 ),
                 "claude": AnthropicLanguageModel(
-                    model_name="claude-3-5-haiku-latest",
+                    model_name="claude-haiku-4-5",
                     rpm=100,
                     input_tpm=100,
                     output_tpm=100,
                     profiles={
-                        "fast": AnthropicLanguageModel.Profile(thinking_token_budget=1024),
-                        "thorough": AnthropicLanguageModel.Profile(thinking_token_budget=4096)
+                        "fast": AnthropicLanguageModel.Profile(effort="low"),
+                        "thorough": AnthropicLanguageModel.Profile(effort="high"),
                     },
-                    default_profile="fast"
-                )
+                    default_profile="fast",
+                ),
             },
-            default_language_model="gpt4"
+            default_language_model="gpt4",
         )
         ```
     """
@@ -1016,18 +1395,49 @@ class SemanticConfig(BaseModel):
     default_language_model: Optional[str] = None
     embedding_models: Optional[dict[str, EmbeddingModel]] = None
     default_embedding_model: Optional[str] = None
+    llm_response_cache: Optional[LLMResponseCacheConfig] = None
+    adaptive_token_estimation: Optional[AdaptiveTokenEstimationConfig] = Field(
+        default=None,
+        description=(
+            "Adaptive output-token estimation config. None means enabled with defaults "
+            "(contrast llm_response_cache, where None means disabled)."
+        ),
+    )
 
     def model_post_init(self, __context) -> None:
         """Post initialization hook to set defaults.
 
         This hook runs after the model is initialized and validated.
         It sets the default language and embedding models if they are not set
-        and there is only one model available.
+        and there is only one model available. For Google models that support
+        thinking_level, it auto-creates "low" and "high" profiles if no profiles
+        are configured.
         """
         if self.language_models:
             # Set default language model if not set and only one model exists
             if self.default_language_model is None and len(self.language_models) == 1:
                 self.default_language_model = list(self.language_models.keys())[0]
+
+            # Auto-create profiles for Google models that support thinking_level
+            for model_config in self.language_models.values():
+                if isinstance(model_config, (GoogleDeveloperLanguageModel, GoogleVertexLanguageModel)):
+                    model_provider = _get_model_provider_for_model_config(model_config)
+                    model_params = model_catalog.get_completion_model_parameters(
+                        model_provider, model_config.model_name
+                    )
+                    if model_params and model_params.supported_thinking_levels and model_config.profiles is None:
+                        # Auto-create profiles for each supported thinking level
+                        if isinstance(model_config, GoogleDeveloperLanguageModel):
+                            model_config.profiles = {
+                                level: GoogleDeveloperLanguageModel.Profile(thinking_level=level)
+                                for level in model_params.supported_thinking_levels
+                            }
+                        else:
+                            model_config.profiles = {
+                                level: GoogleVertexLanguageModel.Profile(thinking_level=level)
+                                for level in model_params.supported_thinking_levels
+                            }
+                        model_config.default_profile = "low"
 
             # Set default profile for each model if not set and only one profile exists
             for model_config in self.language_models.values():
@@ -1042,12 +1452,12 @@ class SemanticConfig(BaseModel):
                 self.default_embedding_model = list(self.embedding_models.keys())[0]
             # Set default profile for each model if not set and only one preset exists
             for model_config in self.embedding_models.values():
-                if hasattr(model_config, "profiles") and model_config.profiles is not None:
+                if (
+                    hasattr(model_config, "profiles")
+                    and model_config.profiles is not None
+                ):
                     preset_names = list(model_config.profiles.keys())
-                    if (
-                        model_config.default_profile is None
-                        and len(preset_names) == 1
-                    ):
+                    if model_config.default_profile is None and len(preset_names) == 1:
                         model_config.default_profile = preset_names[0]
 
     @model_validator(mode="after")
@@ -1072,71 +1482,115 @@ class SemanticConfig(BaseModel):
             available_language_model_aliases = list(self.language_models.keys())
             if self.default_language_model is None and len(self.language_models) > 1:
                 raise ConfigurationError(
-                    f"default_language_model is not set, and multiple language models are configured. Please specify one of: {available_language_model_aliases} as a default_language_model.")
+                    f"default_language_model is not set, and multiple language models are configured. Please specify one of: {available_language_model_aliases} as a default_language_model."
+                )
 
-            if self.default_language_model is not None and self.default_language_model not in self.language_models:
+            if (
+                self.default_language_model is not None
+                and self.default_language_model not in self.language_models
+            ):
                 raise ConfigurationError(
-                    f"default_language_model {self.default_language_model} is not in configured map of language models. Available models: {available_language_model_aliases} .")
+                    f"default_language_model {self.default_language_model} is not in configured map of language models. Available models: {available_language_model_aliases} ."
+                )
 
             for model_alias, language_model in self.language_models.items():
                 language_model_name = language_model.model_name
-                language_model_provider = _get_model_provider_for_model_config(language_model)
+                language_model_provider = _get_model_provider_for_model_config(
+                    language_model
+                )
 
-                completion_model_params = model_catalog.get_completion_model_parameters(language_model_provider,
-                                                                                 language_model_name)
+                completion_model_params = model_catalog.get_completion_model_parameters(
+                    language_model_provider, language_model_name
+                )
                 if completion_model_params is None:
                     raise ConfigurationError(
                         model_catalog.generate_unsupported_completion_model_error_message(
-                            language_model_provider,
-                            language_model_name
+                            language_model_provider, language_model_name
                         )
                     )
                 if language_model.profiles is not None:
                     if not completion_model_params.supports_profiles:
                         raise ConfigurationError(
-                            f"Model '{model_alias}' does not support parameter profiles. Please remove the Profile configuration.")
+                            f"Model '{model_alias}' does not support parameter profiles. Please remove the Profile configuration."
+                        )
                     profile_names = list(language_model.profiles.keys())
-                    if language_model.default_profile is None and len(profile_names) > 0:
+                    if (
+                        language_model.default_profile is None
+                        and len(profile_names) > 0
+                    ):
                         raise ConfigurationError(
-                            f"default_profile is not set for model {model_alias}, but multiple profiles are configured. Please specify one of: {profile_names} as a default_profile.")
-                    if language_model.default_profile is not None and language_model.default_profile not in profile_names:
+                            f"default_profile is not set for model {model_alias}, but multiple profiles are configured. Please specify one of: {profile_names} as a default_profile."
+                        )
+                    if (
+                        language_model.default_profile is not None
+                        and language_model.default_profile not in profile_names
+                    ):
                         raise ConfigurationError(
-                            f"default_profile {language_model.default_profile} is not in configured profiles for model {model_alias}. Available profiles: {profile_names}")
+                            f"default_profile {language_model.default_profile} is not in configured profiles for model {model_alias}. Available profiles: {profile_names}"
+                        )
                     for profile_alias, profile in language_model.profiles.items():
-                        _validate_language_profile(language_model, model_alias, completion_model_params, profile, profile_alias)
-
+                        _validate_language_profile(
+                            language_model,
+                            model_alias,
+                            completion_model_params,
+                            profile,
+                            profile_alias,
+                        )
 
         if self.embedding_models is not None:
             available_embedding_model_aliases = list(self.embedding_models.keys())
             if self.default_embedding_model is None and len(self.embedding_models) > 1:
                 raise ConfigurationError(
-                    f"default_embedding_model is not set, and multiple embedding models are configured. Please specify one of: {available_embedding_model_aliases} as a default_embedding_model.")
+                    f"default_embedding_model is not set, and multiple embedding models are configured. Please specify one of: {available_embedding_model_aliases} as a default_embedding_model."
+                )
 
-            if self.default_embedding_model is not None and self.default_embedding_model not in self.embedding_models:
+            if (
+                self.default_embedding_model is not None
+                and self.default_embedding_model not in self.embedding_models
+            ):
                 raise ConfigurationError(
-                    f"default_embedding_model {self.default_embedding_model} is not in configured map of embedding models. Available models: {available_embedding_model_aliases} .")
+                    f"default_embedding_model {self.default_embedding_model} is not in configured map of embedding models. Available models: {available_embedding_model_aliases} ."
+                )
             for model_alias, embedding_model in self.embedding_models.items():
-                embedding_model_provider = _get_model_provider_for_model_config(embedding_model)
+                embedding_model_provider = _get_model_provider_for_model_config(
+                    embedding_model
+                )
                 embedding_model_name = embedding_model.model_name
-                embedding_model_parameters = model_catalog.get_embedding_model_parameters(embedding_model_provider,
-                                                                                          embedding_model_name)
+                embedding_model_parameters = (
+                    model_catalog.get_embedding_model_parameters(
+                        embedding_model_provider, embedding_model_name
+                    )
+                )
                 if embedding_model_parameters is None:
-                    raise ConfigurationError(model_catalog.generate_unsupported_embedding_model_error_message(
-                        embedding_model_provider,
-                        embedding_model_name
-                    ))
+                    raise ConfigurationError(
+                        model_catalog.generate_unsupported_embedding_model_error_message(
+                            embedding_model_provider, embedding_model_name
+                        )
+                    )
                 if hasattr(embedding_model, "profiles") and embedding_model.profiles:
                     profile_names = list(embedding_model.profiles.keys())
-                    if embedding_model.default_profile is None and len(profile_names) > 0:
+                    if (
+                        embedding_model.default_profile is None
+                        and len(profile_names) > 0
+                    ):
                         raise ConfigurationError(
-                            f"default_profile is not set for model {model_alias}, but multiple profiles are configured. Please specify one of: {profile_names} as a default_profile.")
-                    if embedding_model.default_profile is not None and embedding_model.default_profile not in profile_names:
+                            f"default_profile is not set for model {model_alias}, but multiple profiles are configured. Please specify one of: {profile_names} as a default_profile."
+                        )
+                    if (
+                        embedding_model.default_profile is not None
+                        and embedding_model.default_profile not in profile_names
+                    ):
                         raise ConfigurationError(
-                            f"default_profile {embedding_model.default_profile} is not in configured profiles for model {model_alias}. Available profiles: {profile_names}")
+                            f"default_profile {embedding_model.default_profile} is not in configured profiles for model {model_alias}. Available profiles: {profile_names}"
+                        )
 
                     for profile_alias, profile in embedding_model.profiles.items():
-                        _validate_embedding_profile(embedding_model_parameters, model_alias, profile_alias, profile)
-
+                        _validate_embedding_profile(
+                            embedding_model_parameters,
+                            model_alias,
+                            profile_alias,
+                            profile,
+                        )
 
         return self
 
@@ -1187,6 +1641,156 @@ class CloudConfig(BaseModel):
     size: Optional[CloudExecutorSize] = None
 
 
+class LLMResponseCacheConfig(BaseModel):
+    """Configuration for LLM response caching.
+
+    LLM response caching stores the results of language model API calls to reduce
+    costs and improve performance for repeated queries. This is distinct from
+    DataFrame caching (the `.cache()` operator).
+
+    Attributes:
+        enabled: Whether caching is enabled (default: True).
+        backend: Cache backend to use (default: LOCAL).
+        ttl: Time-to-live duration string (default: "1h").
+            Format: <number><unit> where unit is s/m/h/d.
+            Examples: "30s", "15m", "2h", "7d".
+            Maximum: 30 days, Minimum: 1 second.
+        max_size_mb: Maximum cache size in MB before LRU eviction (default: 128MB).
+        namespace: Cache namespace for isolation (default: "default").
+
+    Example:
+        Basic configuration within SemanticConfig:
+
+        ```python
+        config = SessionConfig(
+            app_name="my_app",
+            semantic=SemanticConfig(
+                language_models={
+                    "gpt": OpenAILanguageModel(model_name="gpt-4o-mini", rpm=100, tpm=1000)
+                },
+                llm_response_cache=LLMResponseCacheConfig(
+                    enabled=True,
+                    ttl="1h",
+                    max_size_mb=1000,
+                )
+            )
+        )
+        ```
+
+        Custom TTL and larger cache:
+
+        ```python
+        llm_response_cache=LLMResponseCacheConfig(
+            enabled=True,
+            ttl="7d",  # 7 days
+            max_size_mb=5000,
+        )
+        ```
+
+        Disabled caching:
+
+        ```python
+        llm_response_cache=LLMResponseCacheConfig(enabled=False)
+        ```
+    """
+
+    backend: CacheBackend = Field(default=CacheBackend.LOCAL)
+    ttl: str = Field(default="1h")
+    max_size_mb: int = Field(default=128, gt=0, le=100000)
+    namespace: str = Field(default="default")
+
+    @field_validator("ttl")
+    @classmethod
+    def validate_ttl(cls, v: str) -> str:
+        """Validate TTL duration string format.
+
+        Format: <number><unit> where unit is s/m/h/d
+        Examples: "30s", "15m", "2h", "7d"
+
+        Args:
+            v: TTL duration string to validate.
+
+        Returns:
+            The validated TTL string.
+
+        Raises:
+            ValueError: If format is invalid or value is out of range.
+        """
+        pattern = r"^(\d+)([smhd])$"
+        match = re.match(pattern, v.lower())
+
+        if not match:
+            raise ValueError(
+                f"Invalid TTL format: '{v}'. "
+                "Expected: <number><unit> where unit is s/m/h/d. "
+                "Examples: '30m', '2h', '1d'"
+            )
+
+        value, unit = match.groups()
+        value = int(value)
+
+        # Validate ranges
+        if unit == "s" and value < 1:
+            raise ValueError("TTL must be at least 1 second")
+        if unit == "h" and value > 720:  # 30 days
+            raise ValueError("TTL cannot exceed 720 hours (30 days)")
+        if unit == "d" and value > 30:
+            raise ValueError("TTL cannot exceed 30 days")
+
+        return v
+
+    def ttl_seconds(self) -> int:
+        """Convert TTL string to seconds.
+
+        Returns:
+            TTL duration in seconds.
+
+        Raises:
+            ValueError: If TTL format is invalid.
+        """
+        pattern = r"^(\d+)([smhd])$"
+        match = re.match(pattern, self.ttl.lower())
+
+        if not match:
+            raise ValueError(f"Invalid TTL format: '{self.ttl}'")
+
+        value, unit = match.groups()
+        value = int(value)
+
+        multipliers = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+        return value * multipliers[unit]
+
+
+class AdaptiveTokenEstimationConfig(BaseModel):
+    """Tunes adaptive output-token reservation for rate limiting.
+
+    Output-token reservations are learned from observed usage and clamped to the
+    request's max_completion_tokens ceiling, then corrected after each response
+    (settlement). Enabled by default.
+
+    Setting ``enabled=False`` disables adaptive *estimation* — reservations fall
+    back to the static worst-case ceiling instead of the learned distribution.
+    Settlement (reconciling the token bucket to actual usage after each response)
+    is **always on** regardless of this flag. It corrects the bucket in both
+    directions — refunding the over-reservation (the common case) and debiting
+    further when a request exceeds its reservation — and neither direction increases
+    429 risk: a refund only returns capacity the provider never charged, and a debit
+    only makes the limiter more conservative.
+    """
+
+    enabled: bool = True
+    safety_margin: float = Field(
+        default=1.15,
+        ge=1.0,
+        le=4.0,
+        description=(
+            "Multiplier on the modeled output-token reservation. Higher reserves "
+            "more (safer, lower throughput); lower reserves less (higher throughput, "
+            "higher 429 risk)."
+        ),
+    )
+
+
 class SessionConfig(BaseModel):
     """Configuration for a user session.
 
@@ -1199,6 +1803,7 @@ class SessionConfig(BaseModel):
         db_path: Optional path to a local database file for persistent storage.
         semantic: Configuration for semantic models (optional).
         cloud: Optional configuration for cloud execution.
+        cache: Optional configuration for LLM response caching.
 
     Note:
         The semantic configuration is optional. When not provided, only non-semantic operations
@@ -1214,12 +1819,10 @@ class SessionConfig(BaseModel):
             semantic=SemanticConfig(
                 language_models={
                     "gpt4": OpenAILanguageModel(
-                        model_name="gpt-4.1-nano",
-                        rpm=100,
-                        tpm=100
+                        model_name="gpt-4.1-nano", rpm=100, tpm=100
                     )
                 }
-            )
+            ),
         )
         ```
 
@@ -1232,28 +1835,24 @@ class SessionConfig(BaseModel):
             semantic=SemanticConfig(
                 language_models={
                     "gpt4": OpenAILanguageModel(
-                        model_name="gpt-4.1-nano",
-                        rpm=100,
-                        tpm=100
+                        model_name="gpt-4.1-nano", rpm=100, tpm=100
                     ),
                     "claude": AnthropicLanguageModel(
-                        model_name="claude-3-5-haiku-latest",
+                        model_name="claude-haiku-4-5",
                         rpm=100,
                         input_tpm=100,
-                        output_tpm=100
-                    )
+                        output_tpm=100,
+                    ),
                 },
                 default_language_model="gpt4",
                 embedding_models={
                     "openai_embeddings": OpenAIEmbeddingModel(
-                        model_name="text-embedding-3-small",
-                        rpm=100,
-                        tpm=100
+                        model_name="text-embedding-3-small", rpm=100, tpm=100
                     )
                 },
-                default_embedding_model="openai_embeddings"
+                default_embedding_model="openai_embeddings",
             ),
-            cloud=CloudConfig(size=CloudExecutorSize.MEDIUM)
+            cloud=CloudConfig(size=CloudExecutorSize.MEDIUM),
         )
         ```
     """
@@ -1263,33 +1862,66 @@ class SessionConfig(BaseModel):
     semantic: Optional[SemanticConfig] = None
     cloud: Optional[CloudConfig] = None
 
+    @model_validator(mode="after")
+    def validate_cloud_retry_overrides(self) -> SessionConfig:
+        """Reject local-only models and retry overrides for cloud execution."""
+        if self.cloud and self.semantic and self.semantic.language_models:
+            if any(
+                isinstance(model, TypeSafeLanguageModel)
+                for model in self.semantic.language_models.values()
+            ):
+                raise ConfigurationError(
+                    "The TypeSafe judge runs locally only and cannot be used with CloudConfig."
+                )
+            for model in self.semantic.language_models.values():
+                if isinstance(
+                    model, (OpenAILanguageModel, OpenAICompatibleLanguageModel)
+                ) and model.max_backoffs != 10:
+                    raise ConfigurationError(
+                        "max_backoffs is only supported for local OpenAI and OpenAI-compatible language models."
+                    )
+        return self
+
     def to_json(self) -> str:
         """Export the session config to a JSON string."""
         return self.model_dump_json(indent=2)
 
     def _to_resolved_config(self) -> ResolvedSessionConfig:
         def resolve_model(model: ModelConfig) -> ResolvedModelConfig:
-            if isinstance(model, OpenAIEmbeddingModel):
+            if isinstance(
+                model, (OpenAIEmbeddingModel, OpenAICompatibleEmbeddingModel)
+            ):
                 return ResolvedOpenAIModelConfig(
                     model_name=model.model_name,
+                    model_provider=_get_model_provider_for_model_config(model),
                     rpm=model.rpm,
                     tpm=model.tpm,
+                    base_url=model.base_url,
                 )
-            elif isinstance(model, OpenAILanguageModel):
+            elif isinstance(
+                model, (OpenAILanguageModel, OpenAICompatibleLanguageModel)
+            ):
                 profiles = {
                     profile: ResolvedOpenAIModelProfile(reasoning_effort=profile_config.reasoning_effort, verbosity=profile_config.verbosity) for
                     profile, profile_config in model.profiles.items()
                 } if model.profiles else None
                 return ResolvedOpenAIModelConfig(
                     model_name=model.model_name,
+                    model_provider=_get_model_provider_for_model_config(model),
                     rpm=model.rpm,
                     tpm=model.tpm,
                     profiles=profiles,
-                    default_profile=model.default_profile
+                    default_profile=model.default_profile,
+                    base_url=model.base_url,
+                    max_backoffs=model.max_backoffs,
                 )
             elif isinstance(model, (GoogleDeveloperLanguageModel, GoogleVertexLanguageModel)):
                 profiles = {
-                    profile: ResolvedGoogleModelProfile(thinking_token_budget=profile_config.thinking_token_budget) for
+                    profile: ResolvedGoogleModelProfile(
+                        thinking_token_budget=profile_config.thinking_token_budget,
+                        thinking_level=profile_config.thinking_level,
+                        media_resolution=profile_config.media_resolution,
+                    ) for
                     profile, profile_config in model.profiles.items()
                 } if model.profiles else None
                 return ResolvedGoogleModelConfig(
@@ -1318,7 +1950,10 @@ class SessionConfig(BaseModel):
                 )
             elif isinstance(model, AnthropicLanguageModel):
                 profiles = {
-                    profile_name: ResolvedAnthropicModelProfile(thinking_token_budget=profile.thinking_token_budget) for
+                    profile_name: ResolvedAnthropicModelProfile(
+                        thinking_token_budget=profile.thinking_token_budget,
+                        effort=profile.effort,
+                    ) for
                     profile_name, profile in model.profiles.items()
                 } if model.profiles else None
                 return ResolvedAnthropicModelConfig(
@@ -1327,11 +1962,15 @@ class SessionConfig(BaseModel):
                     input_tpm=model.input_tpm,
                     output_tpm=model.output_tpm,
                     profiles=profiles,
-                    default_profile=model.default_profile
+                    default_profile=model.default_profile,
+                    base_url=model.base_url,
                 )
             elif isinstance(model, CohereEmbeddingModel):
                 profiles = {
-                    profile_name: ResolvedCohereModelProfile(output_dimensionality=profile.output_dimensionality, input_type=profile.input_type) for
+                    profile_name: ResolvedCohereModelProfile(
+                        embedding_dimensionality=profile.output_dimensionality,
+                        embedding_task_type=profile.input_type
+                    ) for
                     profile_name, profile in model.profiles.items()
                 } if model.profiles else None
                 return ResolvedCohereModelConfig(
@@ -1339,7 +1978,7 @@ class SessionConfig(BaseModel):
                     rpm=model.rpm,
                     tpm=model.tpm,
                     profiles=profiles,
-                    default_profile=model.default_profile
+                    default_profile=model.default_profile,
                 )
             elif isinstance(model, OpenRouterLanguageModel):
                 profiles = (
@@ -1368,6 +2007,14 @@ class SessionConfig(BaseModel):
                     profiles=profiles,
                     default_profile=model.default_profile,
                 )
+            elif isinstance(model, TypeSafeLanguageModel):
+                return ResolvedTypeSafeModelConfig(
+                    model_name=model.model_name,
+                    rpm=model.rpm,
+                    tpm=model.tpm,
+                    base_url=model.base_url,
+                    max_backoffs=model.max_backoffs,
+                )
             else:
                 raise InternalError(f"Unknown model type: {type(model)}")
 
@@ -1395,9 +2042,34 @@ class SessionConfig(BaseModel):
             else None
         )
 
+        # Resolve cache config from semantic config
+        resolved_cache = None
+        if self.semantic and self.semantic.llm_response_cache:
+
+            cache_cfg = self.semantic.llm_response_cache
+            resolved_cache = ResolvedCacheConfig(
+                backend=cache_cfg.backend,
+                ttl=cache_cfg.ttl,
+                ttl_seconds=cache_cfg.ttl_seconds(),
+                max_size_mb=cache_cfg.max_size_mb,
+                namespace=cache_cfg.namespace,
+            )
+
+        ate_cfg = self.semantic.adaptive_token_estimation if self.semantic else None
+        resolved_ate = (
+            ResolvedAdaptiveTokenEstimationConfig(
+                enabled=ate_cfg.enabled,
+                safety_margin=ate_cfg.safety_margin,
+            )
+            if ate_cfg
+            else ResolvedAdaptiveTokenEstimationConfig()
+        )
+
         resolved_semantic = ResolvedSemanticConfig(
             language_models=language_models,
             embedding_models=embedding_models,
+            llm_response_cache=resolved_cache,
+            adaptive_token_estimation=resolved_ate,
         )
 
         resolved_cloud = (
@@ -1420,14 +2092,76 @@ def _validate_language_profile(
     profile_alias: str,
 ) -> None:
     """Validate the language profile against the language model."""
-    if isinstance(language_model, OpenAILanguageModel):
+    if isinstance(language_model, (OpenAILanguageModel, OpenAICompatibleLanguageModel)):
+        if not completion_model_params.supports_disabled_reasoning and profile.reasoning_effort == "none":
+            minimal_str = "'minimal', " if completion_model_params.supports_minimal_reasoning else "" # can't nest quotes in python < 3.12
+            raise ConfigurationError(f"Model '{model_alias}' does not support 'none' (disabled) reasoning. Please set reasoning_effort on '{profile_alias}' to {minimal_str}'low', 'medium', or 'high' instead.")
         if not completion_model_params.supports_minimal_reasoning and profile.reasoning_effort == "minimal":
             raise ConfigurationError(f"Model '{model_alias}' does not support 'minimal' reasoning. Please set reasoning_effort on '{profile_alias}' to 'low', 'medium', or 'high' instead.")
+        if not completion_model_params.supports_xhigh_reasoning and profile.reasoning_effort == "xhigh":
+            supported_efforts = []
+            if completion_model_params.supports_disabled_reasoning:
+                supported_efforts.append("'none'")
+            if completion_model_params.supports_minimal_reasoning:
+                supported_efforts.append("'minimal'")
+            supported_efforts.extend(["'low'", "'medium'", "'high'"])
+            supported_efforts_str = f"{', '.join(supported_efforts[:-1])}, or {supported_efforts[-1]}"
+            raise ConfigurationError(f"Model '{model_alias}' does not support 'xhigh' reasoning. Please set reasoning_effort on '{profile_alias}' to {supported_efforts_str} instead.")
+        if not completion_model_params.supports_max_reasoning and profile.reasoning_effort == "max":
+            supported_efforts = []
+            if completion_model_params.supports_disabled_reasoning:
+                supported_efforts.append("'none'")
+            if completion_model_params.supports_minimal_reasoning:
+                supported_efforts.append("'minimal'")
+            supported_efforts.extend(["'low'", "'medium'", "'high'"])
+            if completion_model_params.supports_xhigh_reasoning:
+                supported_efforts.append("'xhigh'")
+            supported_efforts_str = f"{', '.join(supported_efforts[:-1])}, or {supported_efforts[-1]}"
+            raise ConfigurationError(f"Model '{model_alias}' does not support 'max' reasoning. Please set reasoning_effort on '{profile_alias}' to {supported_efforts_str} instead.")
         if not completion_model_params.supports_verbosity and profile.verbosity is not None:
             raise ConfigurationError(f"Model '{model_alias}' does not support verbosity. Please remove verbosity from '{profile_alias}'.")
+    elif isinstance(language_model, AnthropicLanguageModel):
+        if profile.thinking_token_budget and completion_model_params.uses_adaptive_thinking:
+            raise ConfigurationError(f"Model '{model_alias}' uses adaptive thinking and does not support manual thinking_token_budget profiles. Please remove thinking_token_budget from '{profile_alias}' and set effort instead.")
+        if profile.thinking_token_budget and not completion_model_params.supports_reasoning:
+            raise ConfigurationError(f"Model '{model_alias}' does not support manual thinking_token_budget profiles. Please remove thinking_token_budget from '{profile_alias}'.")
+        if profile.effort is not None:
+            if not completion_model_params.supported_reasoning_efforts:
+                raise ConfigurationError(
+                    f"Model '{model_alias}' does not support effort profiles. Please remove effort from '{profile_alias}'."
+                )
+            if profile.effort not in completion_model_params.supported_reasoning_efforts:
+                supported_efforts = "', '".join(sorted(completion_model_params.supported_reasoning_efforts))
+                raise ConfigurationError(
+                    f"Model '{model_alias}' does not support effort='{profile.effort}'. Please set effort on '{profile_alias}' to one of '{supported_efforts}' instead."
+                )
     elif isinstance(language_model, GoogleDeveloperLanguageModel) or isinstance(language_model, GoogleVertexLanguageModel):
-        if (not profile.thinking_token_budget or profile.thinking_token_budget == 0) and not completion_model_params.supports_disabled_reasoning:
-            raise ConfigurationError(f"Model '{model_alias}' does not support disabling reasoning. Please set thinking_token_budget on '{profile_alias}' to a non-zero value.")
+        if profile.media_resolution is not None and not completion_model_params.supports_media_resolution:
+            raise ConfigurationError(
+                f"Model '{model_alias}' does not support media_resolution. Please remove media_resolution from '{profile_alias}'."
+            )
+        if completion_model_params.supported_thinking_levels:
+            # For gemini-3+ models, thinking_level must be used instead of thinking_token_budget
+            if profile.thinking_token_budget is not None:
+                raise ConfigurationError(
+                    f"Model '{model_alias}' uses thinking_level instead of thinking_token_budget. "
+                    f"Please set thinking_level on '{profile_alias}' instead."
+                )
+            # Validate that the thinking_level is in supported set
+            if profile.thinking_level and profile.thinking_level not in completion_model_params.supported_thinking_levels:
+                raise ConfigurationError(
+                    f"Model '{model_alias}' does not support thinking_level='{profile.thinking_level}'. "
+                    f"Supported levels: {sorted(completion_model_params.supported_thinking_levels)}"
+                )
+        else:
+            # For older models, thinking_token_budget is used
+            if profile.thinking_level is not None:
+                raise ConfigurationError(
+                    f"Model '{model_alias}' does not support thinking_level. "
+                    f"Please use thinking_token_budget on '{profile_alias}' instead."
+                )
+            if (not profile.thinking_token_budget or profile.thinking_token_budget == 0) and not completion_model_params.supports_disabled_reasoning:
+                raise ConfigurationError(f"Model '{model_alias}' does not support disabling reasoning. Please set thinking_token_budget on '{profile_alias}' to a non-zero value.")
     elif isinstance(language_model, OpenRouterLanguageModel):
         # For OpenRouter, validate pass-through parameters against capabilities
         if (
@@ -1445,16 +2179,27 @@ def _validate_embedding_profile(
     profile: EmbeddingModel.Profile,
 ):
     """Validate Embedding profile against embedding model parameters."""
-    if hasattr(profile, "output_dimensionality") and profile.output_dimensionality is not None and not embedding_model_parameters.supports_dimensions(profile.output_dimensionality):
+    if (
+        hasattr(profile, "output_dimensionality")
+        and profile.output_dimensionality is not None
+        and not embedding_model_parameters.supports_dimensions(
+            profile.output_dimensionality
+        )
+    ):
         raise ConfigurationError(
             f"The dimensionality of the Embeddings model profile {profile_alias} is invalid. "
             f"Requested dimensionality: {profile.output_dimensionality}. "
-            f"Available Options: {embedding_model_parameters.get_possible_dimensions()}")
+            f"Available Options: {embedding_model_parameters.get_possible_dimensions()}"
+        )
 
 
 def _get_model_provider_for_model_config(model_config: ModelConfig) -> ModelProvider:
     """Determine the ModelProvider for the given model configuration."""
-    if isinstance(model_config, (OpenAILanguageModel, OpenAIEmbeddingModel)):
+    if isinstance(
+        model_config, (OpenAICompatibleLanguageModel, OpenAICompatibleEmbeddingModel)
+    ):
+        return ModelProvider.OPENAI_COMPATIBLE
+    elif isinstance(model_config, (OpenAILanguageModel, OpenAIEmbeddingModel)):
         return ModelProvider.OPENAI
     elif isinstance(model_config, (GoogleDeveloperLanguageModel, GoogleDeveloperEmbeddingModel)):
         return ModelProvider.GOOGLE_DEVELOPER
@@ -1466,5 +2211,7 @@ def _get_model_provider_for_model_config(model_config: ModelConfig) -> ModelProv
         return ModelProvider.COHERE
     elif isinstance(model_config, OpenRouterLanguageModel):
         return ModelProvider.OPENROUTER
+    elif isinstance(model_config, TypeSafeLanguageModel):
+        return ModelProvider.TYPESAFE
     else:
         raise InternalError(f"Unknown model type: {type(model_config)}")
